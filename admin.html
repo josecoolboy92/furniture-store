@@ -24,12 +24,13 @@
 <script>
 let ME = null, ITEMS = [], CARPS = [], ACCS = [], STAFF = [], SETTINGS = {};
 let TAB = sessionStorage.getItem('fs_tab') || 'today';
+let cashOpenUntil = 0, SELLFORM = null;
 const STATE = { day: null, rep: { preset: 'week' }, cash: {}, exp: {} };
 const app = $('#app');
 const EXP_CATS = ['Transport', 'Salaries', 'Utilities', 'Rent', 'Carpenter payment', 'Miscellaneous'];
 const EXP_AM = { Transport: 'ትራንስፖርት', Salaries: 'ደመወዝ', Utilities: 'መብራት፣ ውሃ፣ ስልክ', Rent: 'ኪራይ', 'Carpenter payment': 'ለአናጺ ክፍያ', Miscellaneous: 'ልዩ ልዩ' };
 const tExp = c => LANG === 'am' && EXP_AM[c] ? EXP_AM[c] : c;
-const TABS = [['today', 'tabToday'], ['open', 'tabOpen'], ['items', 'tabItems'], ['deliv', 'tabDeliv'], ['carp', 'tabCarp'], ['owed', 'tabOwed'], ['cash', 'tabCash'], ['exp', 'tabExp'], ['rep', 'tabRep'], ['staff', 'tabStaff'], ['set', 'tabSet']];
+const TABS = [['today', 'tabToday'], ['sell', 'tabSell'], ['open', 'tabOpen'], ['items', 'tabItems'], ['deliv', 'tabDeliv'], ['carp', 'tabCarp'], ['owed', 'tabOwed'], ['cash', 'tabCash'], ['exp', 'tabExp'], ['rep', 'tabRep'], ['staff', 'tabStaff'], ['set', 'tabSet']];
 
 $('#langBtn').textContent = t('lang'); $('#langBtn').onclick = toggleLang;
 $('#title').firstChild.textContent = LANG === 'am' ? 'አስተዳደር' : 'Management';
@@ -43,7 +44,7 @@ async function loadBase() {
     q(sb.from('fs_items').select('*').order('category').order('name')),
     q(sb.from('fs_carpenters').select('*').order('name')),
     q(sb.from('fs_accounts').select('*').order('sort').order('id')),
-    q(sb.from('fs_staff').select('*').order('created_at'))
+    q(sb.from('fs_staff').select('id,username,full_name,role,active,created_at').order('created_at'))
   ]);
 }
 const carpName = id => (CARPS.find(c => c.id === id) || {}).name || '';
@@ -126,9 +127,41 @@ function firstSetup() {
 
 function renderTab() {
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
-  const f = { today: tabToday, open: tabOpen, deliv: tabDeliv, items: tabItems, carp: tabCarp, owed: tabOwed, cash: tabCash, exp: tabExp, rep: tabRep, staff: tabStaff, set: tabSet }[TAB] || tabToday;
+  const f = { today: tabToday, sell: tabSell, open: tabOpen, deliv: tabDeliv, items: tabItems, carp: tabCarp, owed: tabOwed, cash: tabCash, exp: tabExp, rep: tabRep, staff: tabStaff, set: tabSet }[TAB] || tabToday;
   app.innerHTML = `<p class="muted">${t('loading')}</p>`;
   guard(f)(app);
+}
+
+/* =================== SELL (same screen as the Sales app) =================== */
+async function tabSell(el) {
+  const [cat, accs] = await Promise.all([loadCatalog(), loadAccounts()]);
+  el.innerHTML = `<div id="sellform"></div>`;
+  SELLFORM = mountSaleForm($('#sellform'), { role: 'admin', anyDate: true, catalog: cat, accounts: accs, priceLock: false, onSaved: () => loadBase() });
+}
+
+/* PIN gate for money screens */
+async function cashGate(el) {
+  if (Date.now() < cashOpenUntil) return true;
+  el.innerHTML = `<div class="card" style="text-align:center"><h3>🔒 ${t('tabCash')}</h3><button class="btn brand" id="cg">${t('unlock')}</button></div>`;
+  const go = async () => { if (await askPin(t('tabCash'))) { cashOpenUntil = Date.now() + 5 * 60 * 1000; renderTab(); } };
+  $('#cg').onclick = go; go();
+  return false;
+}
+
+/* item pictures: shrink on the phone, then upload */
+async function uploadItemPhoto(itemId, file) {
+  const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); });
+  const sc = Math.min(1, 900 / Math.max(img.width, img.height));
+  const c = document.createElement('canvas'); c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82));
+  const path = `item-${itemId}-${Date.now()}.jpg`;
+  const { error } = await sb.storage.from('fs-items').upload(path, blob, { contentType: 'image/jpeg', upsert: true });
+  if (error) throw error;
+  const url = sb.storage.from('fs-items').getPublicUrl(path).data.publicUrl;
+  await q(sb.from('fs_items').update({ image_url: url }).eq('id', itemId));
+  localStorage.removeItem('fs_catalog');
+  return url;
 }
 
 /* =================== DAILY =================== */
@@ -175,7 +208,7 @@ async function tabToday(el) {
 }
 function saleCard(s) {
   const pd = s.fs_payments.filter(p => p.status === 'ok').reduce((a, p) => a + +p.amount, 0);
-  const tm = new Date(s.created_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Addis_Ababa' });
+  const tm = new Date(s.sold_at || s.created_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Addis_Ababa' });
   return `<div class="list-sale">
     <div class="row" style="justify-content:space-between"><span class="muted">${esc(staffName(s.created_by))} · ${tm}
       ${s.entered_late ? `<span class="tag warn">${t('late')}</span>` : ''}${s.delivery_status === 'pending' ? `<span class="tag">${t('pending')}</span>` : ''}${s.status === 'void' ? `<span class="tag bad">${t('cancelled')}</span>` : ''}</span><b>${fmt(s.total)}</b></div>
@@ -220,7 +253,7 @@ async function tabItems(el) {
     const list = ITEMS.filter(i => (st.hidden || i.active) && (!st.cat || i.category === st.cat) && (!qq || itemFull(i).toLowerCase().includes(qq)));
     $('#ilist').innerHTML = `<table><tr><th>${t('name')}</th><th class="n">${t('price')}</th><th class="n">${t('boughtFor')}</th><th class="n">${t('stock')}</th><th></th></tr>
       ${list.map(i => `<tr>
-        <td><b>${esc(i.name)}</b>${i.carpenter_id ? `<br><span class="tag">🔨 ${esc(carpName(i.carpenter_id))}</span>` : ''}${!i.active ? `<span class="tag bad">${t('inactive')}</span>` : ''}${+i.sell_price === 0 ? `<span class="tag warn">no price</span>` : ''}
+        <td><img class="ithumb" src="${esc(imgOf(i))}" alt=""><b>${esc(i.name)}</b>${i.carpenter_id ? `<br><span class="tag">🔨 ${esc(carpName(i.carpenter_id))}</span>` : ''}${!i.active ? `<span class="tag bad">${t('inactive')}</span>` : ''}${+i.sell_price === 0 ? `<span class="tag warn">no price</span>` : ''}
           <br><span class="muted">${esc(tCat(i.category))}${i.size ? ' · ' + esc(i.size) : ''}${i.material ? ' · ' + esc(i.material) : ''}${i.variant ? ' · ' + esc(i.variant) : ''}</span></td>
         <td class="n">${priceText(i)}</td>
         <td class="n">${fmt(i.cost_price)}</td>
@@ -251,6 +284,9 @@ function itemForm(it) {
     </div>
     <datalist id="mats"><option>MDF</option><option>Chipwood</option><option>Banded edge</option><option>Painted</option><option>Solid wood</option></datalist>
     <label>${t('name')}</label><input id="f_name" value="${esc(it.name || '')}" placeholder="Bed 1.50m MDF">
+    <label>${t('photo')}</label>
+    <div class="row" style="flex-wrap:nowrap"><img id="f_img" class="thumb" src="${esc(imgOf(it))}" alt="" style="width:90px;height:90px">
+      <label class="btn" style="margin:0;color:var(--ink)">📷 ${t('takePhoto')}<input id="f_file" type="file" accept="image/*" style="display:none"></label></div>
     <label>${t('boughtFor')} (${t('eachW')})</label><input id="f_cost" type="number" inputmode="decimal" value="${it.cost_price}">
     ${priceInputs(it, 'f')}
     ${isNew ? `<label>${t('openingStock')}</label><input id="f_stock" type="number" value="0">` : `<label><input type="checkbox" id="f_act" style="width:auto" ${it.active ? 'checked' : ''}> ${t('active')}</label>`}
@@ -274,6 +310,7 @@ function itemForm(it) {
     dupCheck();
   });
   bindPrice(m, 'f');
+  $('#f_file', m).onchange = e => { const f = e.target.files[0]; if (!f) return; m._file = f; $('#f_img', m).src = URL.createObjectURL(f); };
   if (isNew) autoName();
   $('#f_save', m).onclick = guard(async () => {
     const row = {
@@ -284,14 +321,16 @@ function itemForm(it) {
     };
     if (!row.name) throw new Error(t('name') + '?');
     if (row.min_price != null && row.min_price > row.sell_price) throw new Error(t('priceFrom') + ' > ' + t('priceTo'));
+    let id = it.id;
     if (isNew) {
-      const ins = await q(sb.from('fs_items').insert(row).select().single());
+      const ins = await q(sb.from('fs_items').insert(row).select().single()); id = ins.id;
       const s = parseInt($('#f_stock', m).value) || 0;
       if (s > 0) await rpc('fs_adjust_stock', { p_item: ins.id, p_new_stock: s, p_note: 'Opening stock' });
     } else {
       row.active = $('#f_act', m).checked;
       await q(sb.from('fs_items').update(row).eq('id', it.id));
     }
+    if (m._file) { $('#f_save', m).textContent = t('uploading'); await uploadItemPhoto(id, m._file); }
     m.remove(); toast('✔', 'ok'); await loadBase(); renderTab();
   });
   if (!isNew) $('#f_hist', m).onclick = guard(async () => {
@@ -517,6 +556,7 @@ async function tabOwed(el) {
 
 /* =================== CASH FLOW =================== */
 async function tabCash(el) {
+  if (!(await cashGate(el))) return;
   await loadBase();
   const st = STATE.cash; if (!st.preset) st.preset = 'month';
   const pp = periodPicker(st, renderTab);
@@ -681,12 +721,13 @@ async function tabRep(el) {
 /* =================== STAFF =================== */
 async function tabStaff(el) {
   await loadBase();
+  const pins = {}; try { (await rpc('fs_staff_pin_status')).forEach(x => pins[x.id] = x.has_pin); } catch {}
   el.innerHTML = `<div class="card"><button class="btn brand" id="sadd">+ ${t('addStaff')}</button>
     <p class="muted">Sales staff only see the Sales app: they record what they sold and can fill in missed days within the allowed limit. Blocked staff cannot log in to either app.</p></div>
     <div class="card tablewrap"><table><tr><th>${t('name')}</th><th>${t('role')}</th><th></th></tr>
     ${STAFF.map(s => `<tr><td><b>${esc(s.full_name || '')}</b><br><span class="muted">${esc(s.username)}</span>${s.active ? '' : `<span class="tag bad">${t('deactivate')}</span>`}</td>
-      <td>${s.role === 'admin' ? t('roleAdmin') : t('roleSales')}</td>
-      <td class="n">${s.id === ME.id ? '' : `<button class="btn sm" data-sp="${s.id}">${t('resetPw')}</button><br>
+      <td>${s.role === 'admin' ? t('roleAdmin') : t('roleSales')}<br><span class="tag ${pins[s.id] ? 'ok' : 'warn'}">🔑 ${pins[s.id] ? t('hasPin') : t('noPin')}</span></td>
+      <td class="n"><button class="btn sm" data-spin="${s.id}">🔑 ${t('setPin')}</button><br>${s.id === ME.id ? '' : `<button class="btn sm" data-sp="${s.id}" style="margin-top:4px">${t('resetPw')}</button><br>
         <button class="btn sm ${s.active ? 'bad' : ''}" data-sa="${s.id}" style="margin-top:4px">${s.active ? t('deactivate') : t('activate')}</button>`}</td></tr>`).join('')}</table></div>`;
   $('#sadd').onclick = () => {
     const m = openModal(`<h2>${t('addStaff')}</h2><label>${t('fullName')}</label><input id="s_n"><label>${t('username')}</label><input id="s_u" autocapitalize="none" placeholder="abebe">
@@ -705,6 +746,11 @@ async function tabStaff(el) {
     });
   };
   $$('[data-sp]').forEach(b => b.onclick = guard(async () => { const p = prompt(t('resetPw') + ' (6+)'); if (!p) return; await rpc('fs_admin_set_password', { p_user: b.dataset.sp, p_password: p }); toast('✔', 'ok'); }));
+  $$('[data-spin]').forEach(b => b.onclick = guard(async () => {
+    const p = prompt(t('setPin') + ' (4–6). ' + (LANG === 'am' ? 'ባዶ = ራሳቸው ይፍጠሩ' : 'Leave empty to let them create their own.'));
+    if (p === null) return;
+    await rpc('fs_admin_set_pin', { p_user: b.dataset.spin, p_pin: p.trim() }); toast('✔', 'ok'); renderTab();
+  }));
   $$('[data-sa]').forEach(b => b.onclick = guard(async () => { const s = STAFF.find(x => x.id === b.dataset.sa); await q(sb.from('fs_staff').update({ active: !s.active }).eq('id', s.id)); renderTab(); }));
 }
 
@@ -723,6 +769,7 @@ async function tabSet(el) {
       <div class="row" style="margin-top:8px"><button class="btn" id="tgfind">🔎 ${t('tgFind')}</button><button class="btn" id="tgtest">${t('tgTest')}</button><button class="btn" id="tglast">${t('tgCheck')}</button><button class="btn" id="tgtoday">${t('sendTg')} (${t('today')})</button></div>
       <div id="tgout" class="muted" style="margin-top:8px;word-break:break-all"></div></div>
     <button class="primary" id="setsave" style="margin:0 0 12px">${t('save')}</button>
+    <div class="card"><h3>🔑 ${t('myPin')}</h3><p class="muted">${LANG === 'am' ? 'የገንዘብ ፍሰትን ለማየት ያስፈልጋል።' : 'Needed to open Cash flow.'}</p><button class="btn" id="mypin">${t('changePin')}</button></div>
     <div class="card"><h3>💾 ${t('backup')}</h3><p class="muted">Downloads every table as one file. Keep it somewhere safe (Google Drive, Telegram Saved Messages).</p><button class="btn" id="bk">⬇ ${t('backup')}</button></div>`;
   $('#setsave').onclick = guard(async () => {
     const up = $$('[data-k]').map(i => ({ key: i.dataset.k, value: i.type === 'checkbox' ? (i.checked ? '1' : '0') : i.value.trim() }));
@@ -740,10 +787,11 @@ async function tabSet(el) {
     $('#tgout').innerHTML = ids.length ? ids.map(id => `<button class="btn sm" data-cid="${id}">${esc(chats[id])} (${id})</button>`).join(' ') : 'No messages yet — send “hi” to the bot (or in the group), then try again.';
     $$('[data-cid]').forEach(b => b.onclick = () => { const inp = $('[data-k="telegram_chat_id"]'); const cur = inp.value.split(',').map(s => s.trim()).filter(Boolean); if (!cur.includes(b.dataset.cid)) cur.push(b.dataset.cid); inp.value = cur.join(', '); });
   });
+  $('#mypin').onclick = guard(async () => { createPin(!!(await rpc('fs_has_pin'))); });
   $('#bk').onclick = guard(async () => {
-    const tables = ['fs_staff', 'fs_carpenters', 'fs_items', 'fs_accounts', 'fs_sales', 'fs_sale_items', 'fs_payments', 'fs_stock_moves', 'fs_expenses', 'fs_transfers', 'fs_price_history'];
+    const tables = ['fs_staff', 'fs_carpenters', 'fs_items', 'fs_accounts', 'fs_sales', 'fs_sale_items', 'fs_payments', 'fs_stock_moves', 'fs_expenses', 'fs_transfers', 'fs_price_history', 'fs_batches', 'fs_batch_items', 'fs_sale_allocs'];
     const out = { made: new Date().toISOString() };
-    for (const tb of tables) out[tb] = await fetchAll(() => sb.from(tb).select('*'));
+    for (const tb of tables) out[tb] = await fetchAll(() => sb.from(tb).select(tb === 'fs_staff' ? 'id,username,full_name,role,active,created_at' : '*'));
     download(`furniture-backup-${addisToday()}.json`, JSON.stringify(out), 'application/json');
   });
 }

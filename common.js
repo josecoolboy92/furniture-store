@@ -54,7 +54,11 @@ const T = {
     costEach:'Cost each (with transport)', forDelivery:'For delivery (adds to the items’ cost)', openingInv:'Opening inventory',
     openingBal:'Opening balances', installApp:'Install app', addRow:'Add another item', deleteDelivery:'Delete delivery',
     itemsCost:'Items', grandTotal:'Total cost', howMany:'How many', eachW:'each', openingHelp:'Fill in what the store has today. Leave “How many” empty for items you don’t have. Saving adds these to stock — do it once; later stock comes in through Deliveries.',
-    opening2:'Opening stock', adjustW:'Stock count', paidItems:'Items paid from', deliveries:'deliveries', fullCost:'Full cost'
+    opening2:'Opening stock', adjustW:'Stock count', paidItems:'Items paid from', deliveries:'deliveries', fullCost:'Full cost',
+    time:'Time', checkout:'Checkout', addToSale:'Add', soldOut:'Sold out', priceCheck:'Price check', soldAt:'Price sold at', howPaid:'How they paid',
+    enterPin:'Enter your PIN', unlock:'Unlock', wrongPin:'Wrong PIN', createPin:'Create your PIN', changePin:'Change my PIN', oldPin:'Old PIN', newPin:'New PIN', again:'again',
+    pinHelp:'PIN = 4 to 6 numbers. Keep it secret.', pinMismatch:'The two PINs are different', pinOffline:'Price check needs internet', myPin:'My PIN',
+    belowMinNoNum:'Price for {x} is too low', tabSell:'Sell', photo:'Picture', takePhoto:'Take / choose picture', uploading:'Uploading…', setPin:'Set PIN', hasPin:'has PIN', noPin:'no PIN yet'
   },
   am: {
     birr:'ብር', login:'ግባ', logout:'ውጣ', username:'የተጠቃሚ ስም', password:'የይለፍ ቃል', loading:'በመጫን ላይ…',
@@ -103,7 +107,11 @@ const T = {
     costEach:'የአንዱ ሙሉ ወጪ (ከትራንስፖርት ጋር)', forDelivery:'ለየትኛው ገቢ ዕቃ (በዕቃው ወጪ ላይ ይደመራል)', openingInv:'የመነሻ ክምችት',
     openingBal:'የመነሻ የሂሳብ ቀሪ', installApp:'መተግበሪያውን ጫን', addRow:'ሌላ ዕቃ ጨምር', deleteDelivery:'ገቢውን ሰርዝ',
     itemsCost:'ዕቃዎች', grandTotal:'ጠቅላላ ወጪ', howMany:'ብዛት', eachW:'አንዱ', openingHelp:'ሱቁ ዛሬ ያለውን ይሙሉ። የሌለውን ዕቃ ብዛት ባዶ ይተዉት። ማስቀመጥ ክምችቱ ላይ ይጨምራል — አንድ ጊዜ ብቻ ያድርጉ፤ ከዚያ በኋላ ዕቃ የሚገባው በ"ገቢ ዕቃዎች" ነው።',
-    opening2:'የመነሻ ክምችት', adjustW:'የክምችት ቆጠራ', paidItems:'ዕቃዎቹ የተከፈሉበት', deliveries:'ገቢዎች', fullCost:'ሙሉ ወጪ'
+    opening2:'የመነሻ ክምችት', adjustW:'የክምችት ቆጠራ', paidItems:'ዕቃዎቹ የተከፈሉበት', deliveries:'ገቢዎች', fullCost:'ሙሉ ወጪ',
+    time:'ሰዓት', checkout:'ወደ ክፍያ', addToSale:'ጨምር', soldOut:'አልቋል', priceCheck:'ዋጋ እይ', soldAt:'የተሸጠበት ዋጋ', howPaid:'የከፈሉበት መንገድ',
+    enterPin:'ፒንዎን ያስገቡ', unlock:'ክፈት', wrongPin:'ፒኑ ተሳስቷል', createPin:'ፒን ይፍጠሩ', changePin:'ፒኔን ቀይር', oldPin:'የድሮ ፒን', newPin:'አዲስ ፒን', again:'ድጋሚ',
+    pinHelp:'ፒን = ከ4 እስከ 6 ቁጥሮች። ሚስጥር ያድርጉት።', pinMismatch:'ሁለቱ ፒኖች አይመሳሰሉም', pinOffline:'ዋጋ ለማየት ኢንተርኔት ያስፈልጋል', myPin:'የኔ ፒን',
+    belowMinNoNum:'የ{x} ዋጋ በጣም ዝቅ ብሏል', tabSell:'ሽጥ', photo:'ፎቶ', takePhoto:'ፎቶ አንሳ / ምረጥ', uploading:'በመጫን ላይ…', setPin:'ፒን አዘጋጅ', hasPin:'ፒን አለው', noPin:'ፒን የለውም'
   }
 };
 let LANG = localStorage.getItem('fs_lang') || 'en';
@@ -162,7 +170,7 @@ function toEmail(u) { return u.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '')
 async function getMe() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return null;
-  const { data, error } = await sb.from('fs_staff').select('*').eq('id', session.user.id).maybeSingle();
+  const { data, error } = await sb.from('fs_staff').select('id,username,full_name,role,active,created_at').eq('id', session.user.id).maybeSingle();
   if (error) throw error;
   return data && data.active ? data : null;
 }
@@ -226,142 +234,224 @@ async function flushQueue() {
   qSet(QKEY, keep); qSet(QFAIL, failed); return sent;
 }
 
-/* ---------- the sale form (used by both apps) ---------- */
-/* opts: { role, dates:[iso...] | anyDate:true, date, catalog, accounts, onSaved } */
+/* ---------- PIN (price check for sales, cash flow for management) ---------- */
+let priceOpenUntil = 0;
+const pricesOpen = () => Date.now() < priceOpenUntil;
+function createPin(needOld) {
+  return new Promise(resolve => {
+    const m = openModal(`<h2>🔑 ${t(needOld ? 'changePin' : 'createPin')}</h2><p class="muted">${t('pinHelp')}</p>
+      ${needOld ? `<label>${t('oldPin')}</label><input id="p0" type="password" inputmode="numeric" maxlength="6">` : ''}
+      <label>${t('newPin')}</label><input id="p1" type="password" inputmode="numeric" maxlength="6">
+      <label>${t('newPin')} (${t('again')})</label><input id="p2" type="password" inputmode="numeric" maxlength="6">
+      <button class="primary" id="ps">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+    m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) resolve(false); });
+    $('#ps', m).onclick = async () => {
+      const a = $('#p1', m).value, b = $('#p2', m).value;
+      if (!/^\d{4,6}$/.test(a)) return toast(t('pinHelp'), 'err');
+      if (a !== b) return toast(t('pinMismatch'), 'err');
+      const { error } = await sb.rpc('fs_set_my_pin', { p_old: needOld ? $('#p0', m).value : null, p_new: a });
+      if (error) return toast(errMsg(error), 'err');
+      m.remove(); toast('✔ PIN', 'ok'); resolve(true);
+    };
+  });
+}
+function askPin(title) {
+  return new Promise(resolve => {
+    const m = openModal(`<h2>🔒 ${esc(title)}</h2><label>${t('enterPin')}</label>
+      <input id="pn" type="password" inputmode="numeric" maxlength="6" autocomplete="off" style="font-size:26px;letter-spacing:10px;text-align:center">
+      <button class="primary" id="pk">${t('unlock')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+    m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-close]')) resolve(false); });
+    const go = async () => {
+      const { data, error } = await sb.rpc('fs_check_pin', { p_pin: $('#pn', m).value });
+      if (error) {
+        if (/NO_PIN/.test(errMsg(error))) { m.remove(); return resolve(await createPin(false)); }
+        return toast(isNetErr(error) ? t('pinOffline') : errMsg(error), 'err');
+      }
+      if (data) { m.remove(); resolve(true); } else { toast(t('wrongPin'), 'err'); $('#pn', m).value = ''; }
+    };
+    $('#pk', m).onclick = go; $('#pn', m).addEventListener('keydown', e => e.key === 'Enter' && go());
+    setTimeout(() => $('#pn', m) && $('#pn', m).focus(), 60);
+  });
+}
+async function unlockPrices() { if (pricesOpen()) return true; if (await askPin(t('priceCheck'))) { priceOpenUntil = Date.now() + 3 * 60 * 1000; return true; } return false; }
+
+/* ---------- the selling screen (Sales app and Management "Sell" tab) ---------- */
+const NO_IMG = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#efe6da"/><text x="50" y="62" font-size="42" text-anchor="middle">🪑</text></svg>');
+const imgOf = i => i.image_url || NO_IMG;
+const nowTime = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Addis_Ababa', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date());
+/* opts: { role, dates:[iso...] | anyDate:true, date, catalog, accounts, onSaved, priceLock } */
 function mountSaleForm(root, opts) {
   const today = addisToday();
-  const S = { date: opts.date || today, cart: [], pays: [], q: '', cat: '' };
-  const catalog = opts.catalog, accounts = opts.accounts;
+  const S = { date: opts.date || today, time: nowTime(), cart: [], pays: [], q: '', cat: '', view: localStorage.getItem('fs_view') || 'grid',
+              cust: '', custAuto: true, phone: '', note: '', deliv: 'delivered' };
+  let catalog = opts.catalog; const accounts = opts.accounts;
+  const locked = () => !!opts.priceLock && !pricesOpen();
   const lastAcc = localStorage.getItem('fs_last_acc');
   const defAcc = (accounts.find(a => String(a.id) === lastAcc) || accounts.find(a => a.kind === 'cash') || accounts[0] || {}).id;
-  S.pays.push({ account_id: defAcc, amount: '' });
-  const cats = CATEGORIES.filter(c => catalog.some(i => i.category === c)).concat([...new Set(catalog.map(i => i.category))].filter(c => !CATEGORIES.includes(c)));
+  const resetPays = () => { S.pays = [{ account_id: defAcc, amount: '' }]; };
+  resetPays();
+  const catsOf = () => CATEGORIES.filter(c => catalog.some(i => i.category === c)).concat([...new Set(catalog.map(i => i.category))].filter(c => !CATEGORIES.includes(c)));
   const dateCtl = opts.anyDate
     ? `<input type="date" class="sdate" max="${today}" value="${S.date}">`
-    : `<select class="sdate">${opts.dates.map(d => `<option value="${d}" ${d === S.date ? 'selected' : ''}>${dayLabel(d)} — ${ethDate(d)}</option>`).join('')}</select>`;
+    : `<select class="sdate">${opts.dates.map(d => `<option value="${d}" ${d === S.date ? 'selected' : ''}>${dayLabel(d)}</option>`).join('')}</select>`;
 
   root.innerHTML = `
-    <div class="card">
-      <label>${t('saleDate')}</label>${dateCtl}
+    <div class="card sell-top">
+      <div class="grid2"><div><label>${t('saleDate')}</label>${dateCtl}</div><div><label>${t('time')}</label><input type="time" class="stime" value="${S.time}"></div></div>
       <div class="muted sdate-eth" style="margin-top:4px"></div>
-      <label>&nbsp;</label><input class="search" type="search" placeholder="${t('searchItems')}">
-      <div class="chips">${['', ...cats].map(c => `<button class="chip ${c === '' ? 'on' : ''}" data-cat="${esc(c)}">${c ? esc(tCat(c)) : t('all')}</button>`).join('')}</div>
-      <div class="items"></div>
+      <div class="row" style="margin-top:10px;flex-wrap:nowrap">
+        <input class="search" type="search" placeholder="${t('searchItems')}" style="flex:1;min-width:0">
+        <button class="btn vbtn" data-view="grid" title="Grid">▦</button><button class="btn vbtn" data-view="reels" title="Scroll">▯</button>
+        ${opts.priceLock ? `<button class="btn plock"></button>` : ''}
+      </div>
+      <div class="chips"></div>
     </div>
-    <div class="card">
-      <h3>${t('cart')}</h3><div class="cart"></div>
+    <div class="items"></div>
+    <div class="cartbar hidden"><span class="cb-txt"></span><button class="btn brand cb-go">${t('checkout')} →</button></div>`;
+
+  const total = () => S.cart.reduce((s, c) => s + c.qty * num(c.price), 0);
+  const paidSum = () => S.pays.reduce((s, p) => s + num(p.amount), 0);
+  const inCart = id => S.cart.filter(c => c.item.id === id).reduce((s, c) => s + c.qty, 0);
+  const priceHtml = i => locked() ? `<button class="pcheck" data-pc="${i.id}">🔒 ${t('priceCheck')}</button>` : `<div class="iprice">${priceText(i)} ${t('birr')}</div>`;
+
+  function renderTop() {
+    $('.sdate-eth', root).textContent = niceDate(S.date);
+    $$('.vbtn', root).forEach(b => b.classList.toggle('brand', b.dataset.view === S.view));
+    const pl = $('.plock', root); if (pl) pl.textContent = locked() ? '🔒' : '🔓';
+    $('.chips', root).innerHTML = ['', ...catsOf()].map(c => `<button class="chip ${S.cat === c ? 'on' : ''}" data-cat="${esc(c)}">${c ? esc(tCat(c)) : t('all')}</button>`).join('');
+  }
+  function renderItems() {
+    const q = S.q.trim().toLowerCase();
+    const list = catalog.filter(i => (!S.cat || i.category === S.cat) && (!q || itemLabel(i).toLowerCase().includes(q)));
+    const box = $('.items', root); box.className = 'items ' + S.view;
+    if (!list.length) { box.innerHTML = `<p class="muted card">${t('noItems')}</p>`; return; }
+    box.innerHTML = list.map(i => {
+      const left = i.stock - inCart(i.id), n = inCart(i.id);
+      const meta = `${i.carpenter_name ? '🔨 ' + esc(i.carpenter_name) + ' · ' : ''}${t('stock')}: ${left}`;
+      const add = `<button class="addbtn" data-add="${i.id}" ${left <= 0 ? 'disabled' : ''}>${left <= 0 ? t('soldOut') : '+ ' + t('addToSale')}${n ? ` (${n})` : ''}</button>`;
+      return S.view === 'reels'
+        ? `<div class="reel"><img src="${esc(imgOf(i))}" loading="lazy" alt=""><div class="reel-info"><div class="iname">${esc(i.name)}</div><div class="imeta">${meta}</div>${priceHtml(i)}${add}</div></div>`
+        : `<div class="item"><img src="${esc(imgOf(i))}" loading="lazy" alt=""><div class="iname">${esc(i.name)}</div><div class="imeta">${meta}</div>${priceHtml(i)}${add}</div>`;
+    }).join('');
+  }
+  function renderBar() {
+    const bar = $('.cartbar', root), n = S.cart.reduce((s, c) => s + c.qty, 0);
+    bar.classList.toggle('hidden', !n);
+    $('.cb-txt', bar).textContent = `🛒 ${n} ${t('items')}` + (total() ? ` · ${money(total())}` : '');
+  }
+  function renderAll() { renderTop(); renderItems(); renderBar(); }
+
+  root.addEventListener('click', async e => {
+    const b = e.target.closest('button'); if (!b || !root.contains(b)) return;
+    if (b.dataset.cat !== undefined) { S.cat = b.dataset.cat; renderTop(); renderItems(); }
+    else if (b.dataset.view) { S.view = b.dataset.view; localStorage.setItem('fs_view', S.view); renderTop(); renderItems(); }
+    else if (b.dataset.pc !== undefined || b.classList.contains('plock')) {
+      if (b.classList.contains('plock') && pricesOpen()) { priceOpenUntil = 0; } else await unlockPrices();
+      S.cart.forEach(c => { if (!c.price && pricesOpen()) c.price = c.item.sell_price; });
+      renderAll();
+    }
+    else if (b.dataset.add) {
+      const it = catalog.find(i => i.id == b.dataset.add);
+      if (inCart(it.id) + 1 > it.stock) return toast(t('notEnough', { n: it.stock }), 'err');
+      const ex = S.cart.find(c => c.item.id === it.id);
+      if (ex) ex.qty++; else S.cart.push({ item: it, qty: 1, price: locked() ? '' : it.sell_price });
+      toast('🛒 ' + it.name, 'ok');
+      renderItems(); renderBar();
+    }
+    else if (b.classList.contains('cb-go')) checkout();
+  });
+  root.addEventListener('input', e => { if (e.target.classList.contains('search')) { S.q = e.target.value; renderItems(); } });
+  root.addEventListener('change', e => {
+    if (e.target.classList.contains('sdate')) { S.date = e.target.value || today; renderTop(); }
+    if (e.target.classList.contains('stime')) S.time = e.target.value || nowTime();
+  });
+
+  async function checkout() {
+    if (S.custAuto) {
+      S.cust = '';
+      try { const { data } = await sb.rpc('fs_next_customer_no'); if (data) S.cust = `Customer ${data}`; } catch {}
+    }
+    const m = openModal(`<div class="row" style="justify-content:space-between"><h2 style="margin:0">🛒 ${t('cart')}</h2><button class="btn" data-close>✕</button></div>
+      <div class="muted" style="margin:4px 0 8px">${niceDate(S.date)} · ${esc(S.time)}</div>
+      <div class="cart"></div>
+      ${locked() ? `<button class="pcheck" id="co_pc" style="width:100%;margin:6px 0">🔒 ${t('priceCheck')}</button>` : ''}
       <div class="grid2">
-        <div><label>${t('customer')} (${t('optional')})</label><input class="cust"></div>
-        <div><label>${t('phone')} (${t('optional')})</label><input class="cphone" inputmode="tel"></div>
+        <div><label>${t('customer')}</label><input class="cust" value="${esc(S.cust)}" placeholder="Customer …"></div>
+        <div><label>${t('phone')} (${t('optional')})</label><input class="cphone" inputmode="tel" value="${esc(S.phone)}"></div>
       </div>
       <label>${t('delivery')}</label>
-      <select class="deliv"><option value="delivered">${t('delivered')}</option><option value="pending">${t('pending')}</option></select>
-      <label>${t('note')} (${t('optional')})</label><input class="cnote">
-      <h3 style="margin-top:14px">${t('payment')}</h3>
+      <select class="deliv"><option value="delivered">${t('delivered')}</option><option value="pending" ${S.deliv === 'pending' ? 'selected' : ''}>${t('pending')}</option></select>
+      <label>${t('note')} (${t('optional')})</label><input class="cnote" value="${esc(S.note)}">
+      <h3 style="margin-top:14px">💳 ${t('howPaid')}</h3>
       <div class="pays"></div>
       <div class="row"><button class="ghost addpay">+ ${t('addPayment')}</button><button class="ghost fullpay">${t('payFull')}</button></div>
       <div class="summary"></div>
-      <button class="primary save">${t('saveSale')}</button>
-    </div>`;
-
-  const showEth = () => { $('.sdate-eth', root).textContent = niceDate(S.date); };
-  const total = () => S.cart.reduce((s, c) => s + c.qty * num(c.price), 0);
-  const paidSum = () => S.pays.reduce((s, p) => s + num(p.amount), 0);
-
-  function renderItems() {
-    const q = S.q.trim().toLowerCase();
-    const list = catalog.filter(i => (!S.cat || i.category === S.cat) && (!q || itemLabel(i).toLowerCase().includes(q))).slice(0, 120);
-    $('.items', root).innerHTML = list.length ? list.map(i => {
-      const inCart = S.cart.filter(c => c.item.id === i.id).reduce((s, c) => s + c.qty, 0);
-      const left = i.stock - inCart;
-      return `<button class="item" data-add="${i.id}" ${left <= 0 ? 'disabled' : ''}>
-        <div class="iname">${esc(i.name)}</div>
-        <div class="imeta">${i.carpenter_name ? '🔨 ' + esc(i.carpenter_name) + ' · ' : ''}${t('stock')}: ${left}</div>
-        <div class="iprice">${priceText(i)}</div></button>`;
-    }).join('') : `<p class="muted">${t('noItems')}</p>`;
-  }
-  function renderCart() {
-    $('.cart', root).innerHTML = S.cart.length ? S.cart.map((c, ix) => `
-      <div class="line">
-        <div><b>${esc(c.item.name)}</b>${c.item.carpenter_name ? ` <span class="tag">🔨 ${esc(c.item.carpenter_name)}</span>` : ''}</div>
-        <div class="lctl">
-          <button data-dec="${ix}">−</button><span>${c.qty}</span><button data-inc="${ix}">+</button>
-          <input type="number" inputmode="decimal" data-price="${ix}" value="${c.price}" aria-label="${t('price')}">
-          <button class="x" data-rm="${ix}">✕</button>
-        </div>
-        <div class="muted">${t('price')}: ${priceText(c.item)} · <span data-lt="${ix}">${t('total')}: ${fmt(c.qty * num(c.price))}</span></div>
-      </div>`).join('') : `<p class="muted">${t('cartEmpty')}</p>`;
-    renderSummary(); renderItems();
-  }
-  function renderPays() {
-    $('.pays', root).innerHTML = S.pays.map((p, ix) => `
-      <div class="payrow">
+      <button class="primary save">${t('saveSale')}</button>`);
+    const sum = () => {
+      const tot = total(), pd = paidSum(), bal = tot - pd;
+      $('.summary', m).innerHTML = `<div><span>${t('total')}</span><span class="big">${money(tot)}</span></div>
+        <div><span>${t('paid')}</span><span>${money(pd)}</span></div>
+        <div><span>${t('balance')}</span><span class="${bal < 0 ? 'bad' : bal > 0 ? 'warn' : 'good'}">${money(bal)}</span></div>`;
+      renderBar();
+    };
+    const cart = () => {
+      $('.cart', m).innerHTML = S.cart.length ? S.cart.map((c, ix) => `
+        <div class="line"><div class="row" style="flex-wrap:nowrap"><img src="${esc(imgOf(c.item))}" class="thumb" alt="">
+          <div style="flex:1;min-width:0"><b>${esc(c.item.name)}</b>${c.item.carpenter_name ? `<div class="muted">🔨 ${esc(c.item.carpenter_name)}</div>` : ''}
+          ${locked() ? '' : `<div class="muted">${t('price')}: ${priceText(c.item)}</div>`}</div></div>
+          <div class="lctl"><button data-dec="${ix}">−</button><span>${c.qty}</span><button data-inc="${ix}">+</button>
+            <input type="number" inputmode="decimal" data-price="${ix}" value="${c.price}" placeholder="${t('soldAt')}"><button class="x" data-rm="${ix}">✕</button></div></div>`).join('')
+        : `<p class="muted">${t('cartEmpty')}</p>`;
+      sum();
+    };
+    const pays = () => {
+      $('.pays', m).innerHTML = S.pays.map((p, ix) => `<div class="payrow">
         <select data-pacc="${ix}">${accounts.map(a => `<option value="${a.id}" ${a.id == p.account_id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select>
-        <input type="number" inputmode="decimal" placeholder="${t('amount')}" data-pamt="${ix}" value="${p.amount}">
-        <button data-prm="${ix}">✕</button>
-      </div>`).join('');
-    renderSummary();
-  }
-  function renderSummary() {
-    const tot = total(), pd = paidSum(), bal = tot - pd;
-    $('.summary', root).innerHTML = `
-      <div><span>${t('total')}</span><span class="big">${money(tot)}</span></div>
-      <div><span>${t('paid')}</span><span>${money(pd)}</span></div>
-      <div><span>${t('balance')}</span><span class="${bal < 0 ? 'bad' : bal > 0 ? 'warn' : 'good'}">${money(bal)}</span></div>`;
+        <input type="number" inputmode="decimal" placeholder="${t('amount')}" data-pamt="${ix}" value="${p.amount}"><button data-prm="${ix}">✕</button></div>`).join('');
+      sum();
+    };
+    m.addEventListener('click', async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      if (b.id === 'co_pc') { if (await unlockPrices()) { S.cart.forEach(c => { if (!c.price) c.price = c.item.sell_price; }); m.remove(); renderAll(); checkout(); } }
+      else if (b.dataset.inc) { const c = S.cart[b.dataset.inc]; if (inCart(c.item.id) + 1 > c.item.stock) return toast(t('notEnough', { n: c.item.stock }), 'err'); c.qty++; cart(); }
+      else if (b.dataset.dec) { const c = S.cart[b.dataset.dec]; if (c.qty > 1) c.qty--; cart(); }
+      else if (b.dataset.rm) { S.cart.splice(+b.dataset.rm, 1); cart(); renderItems(); if (!S.cart.length) m.remove(); }
+      else if (b.dataset.prm) { S.pays.splice(+b.dataset.prm, 1); if (!S.pays.length) resetPays(); pays(); }
+      else if (b.classList.contains('addpay')) { S.pays.push({ account_id: defAcc, amount: '' }); pays(); }
+      else if (b.classList.contains('fullpay')) {
+        const rest = total() - paidSum(); if (rest <= 0) return;
+        const empty = S.pays.find(p => !num(p.amount)); if (empty) empty.amount = String(rest); else S.pays.push({ account_id: defAcc, amount: String(rest) });
+        pays();
+      }
+      else if (b.classList.contains('save')) save(b, m);
+    });
+    m.addEventListener('input', e => {
+      const el = e.target;
+      if (el.dataset.price !== undefined) { S.cart[el.dataset.price].price = el.value; sum(); }
+      else if (el.dataset.pamt !== undefined) { S.pays[el.dataset.pamt].amount = el.value; sum(); }
+      else if (el.classList.contains('cust')) { S.cust = el.value; S.custAuto = !el.value.trim() || /^customer\s*\d+$/i.test(el.value.trim()); }
+      else if (el.classList.contains('cphone')) S.phone = el.value;
+      else if (el.classList.contains('cnote')) S.note = el.value;
+    });
+    m.addEventListener('change', e => {
+      if (e.target.dataset.pacc !== undefined) { S.pays[e.target.dataset.pacc].account_id = e.target.value; localStorage.setItem('fs_last_acc', e.target.value); }
+      if (e.target.classList.contains('deliv')) S.deliv = e.target.value;
+    });
+    cart(); pays();
   }
 
-  root.addEventListener('click', e => {
-    const b = e.target.closest('button'); if (!b || !root.contains(b)) return;
-    if (b.dataset.cat !== undefined) { S.cat = b.dataset.cat; $$('.chip', root).forEach(x => x.classList.toggle('on', x === b)); renderItems(); }
-    else if (b.dataset.add) {
-      const it = catalog.find(i => i.id == b.dataset.add);
-      const ex = S.cart.find(c => c.item.id === it.id);
-      const inCart = S.cart.filter(c => c.item.id === it.id).reduce((s, c) => s + c.qty, 0);
-      if (inCart + 1 > it.stock) return toast(t('notEnough', { n: it.stock }), 'err');
-      if (ex) ex.qty++; else S.cart.push({ item: it, qty: 1, price: it.sell_price });
-      renderCart();
-    }
-    else if (b.dataset.inc) { const c = S.cart[b.dataset.inc]; const inCart = S.cart.filter(x => x.item.id === c.item.id).reduce((s, x) => s + x.qty, 0); if (inCart + 1 > c.item.stock) return toast(t('notEnough', { n: c.item.stock }), 'err'); c.qty++; renderCart(); }
-    else if (b.dataset.dec) { const c = S.cart[b.dataset.dec]; if (c.qty > 1) c.qty--; renderCart(); }
-    else if (b.dataset.rm) { S.cart.splice(+b.dataset.rm, 1); renderCart(); }
-    else if (b.dataset.prm) { S.pays.splice(+b.dataset.prm, 1); if (!S.pays.length) S.pays.push({ account_id: defAcc, amount: '' }); renderPays(); }
-    else if (b.classList.contains('addpay')) { S.pays.push({ account_id: defAcc, amount: '' }); renderPays(); }
-    else if (b.classList.contains('fullpay')) {
-      const rest = total() - paidSum(); if (rest <= 0) return;
-      const empty = S.pays.find(p => !num(p.amount));
-      if (empty) empty.amount = String(rest); else S.pays.push({ account_id: defAcc, amount: String(rest) });
-      renderPays();
-    }
-    else if (b.classList.contains('save')) save(b);
-  });
-  root.addEventListener('input', e => {
-    const el = e.target;
-    if (el.classList.contains('search')) { S.q = el.value; renderItems(); }
-    else if (el.dataset.price !== undefined) { const c = S.cart[el.dataset.price]; c.price = el.value; const lt = $(`[data-lt="${el.dataset.price}"]`, root); if (lt) lt.textContent = `${t('total')}: ${fmt(c.qty * num(c.price))}`; renderSummary(); }
-    else if (el.dataset.pamt !== undefined) { S.pays[el.dataset.pamt].amount = el.value; renderSummary(); }
-  });
-  root.addEventListener('change', e => {
-    const el = e.target;
-    if (el.classList.contains('sdate')) { S.date = el.value || today; showEth(); }
-    else if (el.dataset.pacc !== undefined) { S.pays[el.dataset.pacc].account_id = el.value; localStorage.setItem('fs_last_acc', el.value); }
-  });
-
-  async function save(btn) {
+  async function save(btn, m) {
     if (!S.cart.length) return toast(t('cartEmpty'), 'err');
     for (const c of S.cart) {
       if (num(c.price) <= 0) return toast(t('zeroPrice', { x: c.item.name }), 'err');
-      if (opts.role === 'sales' && num(c.price) < num(c.item.min_price)) return toast(t('belowMin', { x: c.item.name, y: fmt(c.item.min_price) }), 'err');
+      if (opts.role === 'sales' && num(c.price) < num(c.item.min_price)) return toast(t('belowMinNoNum', { x: c.item.name }), 'err');
     }
     const tot = total(), pd = paidSum();
     if (pd > tot + 0.001) return toast(t('overpaid'), 'err');
-    const cust = $('.cust', root).value.trim(), ph = $('.cphone', root).value.trim();
-    if (tot - pd > 0.001) {
-      if (!cust && !ph) return toast(t('needCustomer'), 'err');
-      if (!confirm(t('confirmBalance', { x: money(tot - pd) }))) return;
-    }
+    if (tot - pd > 0.001 && !confirm(t('confirmBalance', { x: money(tot - pd) }))) return;
     const payload = {
-      id: uuid(), sale_date: S.date, customer_name: cust, customer_phone: ph,
-      note: $('.cnote', root).value.trim(), delivery_status: $('.deliv', root).value,
+      id: uuid(), sale_date: S.date, sale_time: S.time, customer_name: S.custAuto ? '' : S.cust.trim(), customer_phone: S.phone.trim(),
+      note: S.note.trim(), delivery_status: S.deliv,
       items: S.cart.map(c => ({ item_id: c.item.id, qty: c.qty, unit_price: num(c.price) })),
       payments: S.pays.filter(p => num(p.amount) > 0).map(p => ({ account_id: +p.account_id, amount: num(p.amount) }))
     };
@@ -369,17 +459,20 @@ function mountSaleForm(root, opts) {
     try {
       const res = await submitSale(payload);
       toast(res.queued ? t('queued') : t('saved'), res.queued ? '' : 'ok');
-      for (const c of S.cart) c.item.stock -= c.qty;           // keep stock right on screen
+      for (const c of S.cart) c.item.stock -= c.qty;
       localStorage.setItem('fs_catalog', JSON.stringify(catalog));
-      S.cart = []; S.pays = [{ account_id: defAcc, amount: '' }];
-      $('.cust', root).value = ''; $('.cphone', root).value = ''; $('.cnote', root).value = ''; $('.deliv', root).value = 'delivered';
-      renderCart(); renderPays();
+      Object.assign(S, { cart: [], cust: '', custAuto: true, phone: '', note: '', deliv: 'delivered', time: nowTime() }); resetPays();
+      $('.stime', root).value = S.time;
+      m.remove(); renderAll();
       opts.onSaved && opts.onSaved(res, payload);
-    } catch (e) { toast(errMsg(e), 'err'); }
-    btn.disabled = false; btn.textContent = t('saveSale');
+    } catch (e) { toast(errMsg(e), 'err'); btn.disabled = false; btn.textContent = t('saveSale'); }
   }
 
-  showEth(); renderItems(); renderCart(); renderPays();
+  // re-lock prices on screen when the 3 minutes are up
+  const relock = setInterval(() => { if (!document.body.contains(root)) return clearInterval(relock); if (opts.priceLock && !pricesOpen() && $('.iprice', root)) renderAll(); }, 10000);
+  S.setCatalog = c => { catalog = c; S.cart.forEach(x => { const n = c.find(i => i.id === x.item.id); if (n) x.item = n; }); renderAll(); };
+  S.busy = () => S.cart.length > 0 || !!document.querySelector('.modal');
+  renderAll();
   return S;
 }
 

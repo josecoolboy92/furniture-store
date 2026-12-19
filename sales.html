@@ -16,6 +16,7 @@
 <header class="top">
   <h1 id="title">Sales<small id="sub"></small></h1>
   <span id="net" class="tag"></span>
+  <button id="pinBtn" class="hidden">🔑</button>
   <button id="langBtn"></button>
   <button id="outBtn" class="hidden"></button>
 </header>
@@ -41,6 +42,8 @@ async function start() {
   if (!ME) return loginScreen(app, LANG === 'am' ? 'ሽያጭ — ግባ' : 'Sales — log in', me => { ME = me; start(); });
   $('#outBtn').classList.remove('hidden'); $('#outBtn').textContent = t('logout'); $('#outBtn').onclick = doLogout;
   $('#sub').textContent = (ME.full_name || ME.username);
+  $('#pinBtn').classList.remove('hidden'); $('#pinBtn').title = t('myPin');
+  $('#pinBtn').onclick = async () => { const { data } = await sb.rpc('fs_has_pin'); createPin(!!data); };
   app.innerHTML = `<p class="muted">${t('loading')}</p>`;
   try { [CATALOG, ACCOUNTS] = await Promise.all([loadCatalog(), loadAccounts()]); }
   catch (e) { app.innerHTML = `<div class="banner bad">${esc(errMsg(e))}</div>`; return; }
@@ -49,7 +52,7 @@ async function start() {
   render();
 }
 
-let backDays = 2;
+let backDays = 2, FORM = null;
 function render() {
   const today = addisToday();
   const dates = []; for (let i = 0; i <= backDays; i++) dates.push(addDays(today, -i));
@@ -62,8 +65,8 @@ function render() {
         <select id="mineDate" style="width:auto">${dates.map(d => `<option value="${d}">${dayLabel(d)}</option>`).join('')}</select></div>
       <div id="mine" style="margin-top:10px"></div>
     </div>`;
-  mountSaleForm($('#form'), {
-    role: ME.role, dates, catalog: CATALOG, accounts: ACCOUNTS,
+  FORM = mountSaleForm($('#form'), {
+    role: ME.role, dates, catalog: CATALOG, accounts: ACCOUNTS, priceLock: true,
     onSaved: (res, p) => { $('#mineDate').value = p.sale_date; renderMine(); renderQueue(); }
   });
   $('#mineDate').onchange = renderMine;
@@ -88,7 +91,7 @@ async function renderMine() {
   let rows = [];
   try {
     const { data, error } = await sb.from('fs_sales')
-      .select('id,sale_date,total,customer_name,created_at,entered_late,status,fs_sale_items(qty,unit_price,item_id),fs_payments(amount,account_id,status)')
+      .select('id,sale_date,total,customer_name,created_at,sold_at,entered_late,status,fs_sale_items(qty,unit_price,item_id),fs_payments(amount,account_id,status)')
       .eq('sale_date', d).eq('created_by', ME.id).order('created_at', { ascending: false });
     if (error) throw error; rows = data;
   } catch (e) { if (!pending.length) { el.innerHTML = `<p class="muted">${esc(errMsg(e))}</p>`; return; } }
@@ -112,11 +115,12 @@ async function renderMine() {
     ${rows.map(s => {
       const pd = s.fs_payments.filter(p => p.status === 'ok').reduce((a, p) => a + +p.amount, 0);
       return `<div class="list-sale">
-        <div class="row" style="justify-content:space-between"><span class="muted">${new Date(s.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Addis_Ababa' })}
+        <div class="row" style="justify-content:space-between"><span class="muted">${new Date(s.sold_at || s.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Addis_Ababa' })}
           ${s.entered_late ? `<span class="tag warn">${t('late')}</span>` : ''}${s.status === 'void' ? `<span class="tag bad">${t('cancelled')}</span>` : ''}</span>
           <b>${fmt(s.total)}</b></div>
         <div>${s.fs_sale_items.map(i => `${i.qty} × ${esc(name(i.item_id))} @ ${fmt(i.unit_price)}`).join('<br>')}</div>
         ${s.customer_name ? `<div class="muted">👤 ${esc(s.customer_name)}</div>` : ''}
+        <div class="muted">💳 ${s.fs_payments.filter(p => p.status === 'ok').map(p => esc(acc(p.account_id)) + ' ' + fmt(p.amount)).join(' · ') || '—'}</div>
         ${s.total - pd > 0.001 && s.status === 'ok' ? `<div class="row" style="justify-content:space-between;margin-top:6px"><span class="warn">${t('balance')}: ${fmt(s.total - pd)}</span>
            <button class="btn sm" data-collect="${s.id}" data-bal="${s.total - pd}">${t('collect')}</button></div>` : ''}
       </div>`;
@@ -136,12 +140,13 @@ function collect(saleId, bal) {
   };
 }
 
-// refresh catalog every few minutes so prices and stock stay current
-setInterval(async () => {
-  if (ME && navigator.onLine && !document.querySelector('.cart .line') && !document.querySelector('.modal')) {
-    try { CATALOG = await loadCatalog(); const d = $('#mineDate') && $('#mineDate').value; render(); if (d) { $('#mineDate').value = d; renderMine(); } } catch {}
-  }
-}, 5 * 60 * 1000);
+// keep prices and stock up to date with management (every minute, and when the app is reopened)
+async function refreshCatalog() {
+  if (!ME || !navigator.onLine || !FORM || FORM.busy()) return;
+  try { CATALOG = await loadCatalog(); FORM.setCatalog(CATALOG); } catch {}
+}
+setInterval(refreshCatalog, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshCatalog(); });
 start();
 </script>
 </body>

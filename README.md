@@ -57,6 +57,14 @@ Management → **Opening setup**:
 Management → **Deliveries → New delivery**: add every item that came together, how many and what each was bought for, then the **transport** cost. Transport is shared onto the items (by value or by number of items), so each item's **full cost = bought for + its share of transport**. Later costs (e.g. loading) can be added from **Expenses** → Transport → *For delivery*.
 Each delivery shows **how many are left now**. Sales are taken from the oldest delivery first, so profit uses the true cost.
 
+## Selling screen (Sales app, and the Sell tab in the Owner app)
+- Items show as a **picture grid** (▦) or a **swipe view** (▯) like TikTok — tap **Add** to put an item in the sale.
+- Prices are hidden from customers' eyes: tap **🔒 Price check** and enter your **PIN** to see prices for 3 minutes. The first time, the app asks you to create a PIN (4–6 numbers). 🔑 in the top bar changes it.
+- **Checkout**: price it was sold at, **time** (now, can be changed), **customer name** (filled as *Customer 1, 2, 3…* automatically — type a real name if you like), phone, and **how they paid** (split across accounts if needed).
+- Price changes made by management reach the Sales app within a minute.
+- **Pictures**: Items → Edit → 📷 to take or choose a photo. The drawn pictures are placeholders until real photos are added.
+- The **Cash flow** tab in the Owner app asks for the owner's PIN. Staff PINs can be set or reset in the **Staff** tab.
+
 ## 4. Daily use
 
 - **Sales staff** record every sale. A customer paying part now → enter what they paid; the rest shows as **Balance owed** (customer name or phone required). They press **Collect balance** when the customer pays the rest.
@@ -92,6 +100,7 @@ Once online, go to **pwabuilder.com**, paste the link to `sales.html` → *Packa
 
 | File | Purpose |
 |---|---|
+| `setup_part3.sql` | Pictures, sale time, automatic customer names, PINs (run after part 2) |
 | `setup_part2.sql` | Deliveries, transport-in-cost and opening inventory (run after setup.sql) |
 | `setup.sql` | Creates the database, rules, reports and scheduled Telegram messages (safe to run again after updates) |
 | `config.js` | Your Supabase address and key — **the only file you edit** |
