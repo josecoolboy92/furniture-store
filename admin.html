@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#8a4b1f">
+<title>Furniture Store — Management</title>
+<link rel="manifest" href="manifest-admin.json">
+<link rel="icon" href="icons/admin-192.png">
+<link rel="stylesheet" href="common.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1 id="title">Management<small id="sub"></small></h1>
+  <button id="langBtn"></button>
+  <button id="outBtn" class="hidden"></button>
+</header>
+<nav class="tabs hidden" id="tabs"></nav>
+<main id="app"></main>
+
+<script>
+let ME = null, ITEMS = [], CARPS = [], ACCS = [], STAFF = [], SETTINGS = {};
+let TAB = sessionStorage.getItem('fs_tab') || 'today';
+const STATE = { day: null, rep: { preset: 'week' }, cash: {}, exp: {} };
+const app = $('#app');
+const EXP_CATS = ['Transport', 'Salaries', 'Utilities', 'Rent', 'Carpenter payment', 'Miscellaneous'];
+const EXP_AM = { Transport: 'ትራንስፖርት', Salaries: 'ደመወዝ', Utilities: 'መብራት፣ ውሃ፣ ስልክ', Rent: 'ኪራይ', 'Carpenter payment': 'ለአናጺ ክፍያ', Miscellaneous: 'ልዩ ልዩ' };
+const tExp = c => LANG === 'am' && EXP_AM[c] ? EXP_AM[c] : c;
+const TABS = [['today', 'tabToday'], ['items', 'tabItems'], ['carp', 'tabCarp'], ['owed', 'tabOwed'], ['cash', 'tabCash'], ['exp', 'tabExp'], ['rep', 'tabRep'], ['staff', 'tabStaff'], ['set', 'tabSet']];
+
+$('#langBtn').textContent = t('lang'); $('#langBtn').onclick = toggleLang;
+$('#title').firstChild.textContent = LANG === 'am' ? 'አስተዳደር' : 'Management';
+
+/* ---------- data helpers ---------- */
+async function q(b) { const { data, error } = await b; if (error) throw error; return data; }
+async function fetchAll(mk) { let out = [], i = 0; for (;;) { const d = await q(mk().range(i, i + 999)); out = out.concat(d); if (d.length < 1000) return out; i += 1000; } }
+async function rpc(fn, args) { const { data, error } = await sb.rpc(fn, args); if (error) throw error; return data; }
+async function loadBase() {
+  [ITEMS, CARPS, ACCS, STAFF] = await Promise.all([
+    q(sb.from('fs_items').select('*').order('category').order('name')),
+    q(sb.from('fs_carpenters').select('*').order('name')),
+    q(sb.from('fs_accounts').select('*').order('sort').order('id')),
+    q(sb.from('fs_staff').select('*').order('created_at'))
+  ]);
+}
+const carpName = id => (CARPS.find(c => c.id === id) || {}).name || '';
+const accName = id => (ACCS.find(a => a.id === id) || {}).name || '—';
+const staffName = id => { const s = STAFF.find(x => x.id === id); return s ? (s.full_name || s.username) : '—'; };
+const itemById = id => ITEMS.find(i => i.id === id) || { name: '#' + id };
+const itemFull = i => i.name + (i.carpenter_id ? ' — ' + carpName(i.carpenter_id) : '');
+const accOptions = (sel, extra = '') => extra + ACCS.filter(a => a.active).map(a => `<option value="${a.id}" ${a.id == sel ? 'selected' : ''}>${esc(a.name)}</option>`).join('');
+const guard = fn => async (...a) => { try { await fn(...a); } catch (e) { toast(errMsg(e), 'err'); } };
+function download(name, text, type = 'text/csv') {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const csvCell = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
+function periodRange(preset, from, to) {
+  const td = addisToday(), d = new Date(td + 'T12:00:00Z'), dow = (d.getUTCDay() + 6) % 7; // Monday = 0
+  if (preset === 'today') return [td, td];
+  if (preset === 'week') return [addDays(td, -dow), td];
+  if (preset === 'lastWeek') return [addDays(td, -dow - 7), addDays(td, -dow - 1)];
+  if (preset === 'month') return [td.slice(0, 8) + '01', td];
+  if (preset === 'lastMonth') { const f = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 10); return [f, addDays(td.slice(0, 8) + '01', -1)]; }
+  return [from || td, to || td];
+}
+function periodPicker(st, onRun) {
+  const presets = [['today', 'today'], ['week', 'week'], ['lastWeek', 'lastWeek'], ['month', 'month'], ['lastMonth', 'lastMonth'], ['custom', 'custom']];
+  const [f, tt] = periodRange(st.preset || 'month', st.from, st.to);
+  const html = `<div class="card"><div class="chips">${presets.map(([k, l]) => `<button class="chip ${st.preset === k ? 'on' : ''}" data-pp="${k}">${t(l)}</button>`).join('')}</div>
+    <div class="grid2 ${st.preset === 'custom' ? '' : 'hidden'}" id="ppc"><div><label>${t('from')}</label><input type="date" id="ppf" value="${f}"></div><div><label>${t('to')}</label><input type="date" id="ppt" value="${tt}"></div></div>
+    <div class="muted" style="margin-top:6px">${niceDate(f)} → ${niceDate(tt)}</div>
+    <button class="btn brand ${st.preset === 'custom' ? '' : 'hidden'}" id="pprun" style="margin-top:8px">${t('run')}</button></div>`;
+  setTimeout(() => {
+    $$('[data-pp]').forEach(b => b.onclick = () => { st.preset = b.dataset.pp; if (st.preset === 'custom') { st.from = f; st.to = tt; } onRun(); });
+    const r = $('#pprun'); if (r) r.onclick = () => { st.from = $('#ppf').value; st.to = $('#ppt').value; onRun(); };
+  });
+  return { html, from: f, to: tt };
+}
+
+/* ---------- start / login ---------- */
+async function start() {
+  if (!CONFIGURED) { app.innerHTML = `<div class="banner bad">${t('notConfigured')}</div>`; return; }
+  try { ME = await getMe(); } catch { ME = null; }
+  if (!ME || ME.role !== 'admin') {
+    if (ME) await sb.auth.signOut();
+    loginScreen(app, LANG === 'am' ? 'አስተዳደር — ግባ' : 'Management — log in', me => {
+      if (me.role !== 'admin') { toast(t('noAccess'), 'err'); sb.auth.signOut(); return; }
+      ME = me; start();
+    }, `<hr style="border:0;border-top:1px solid var(--line);margin:16px 0"><button class="btn" id="firstBtn" style="width:100%">${t('firstSetup')}</button>`);
+    $('#firstBtn').onclick = firstSetup;
+    return;
+  }
+  $('#outBtn').classList.remove('hidden'); $('#outBtn').textContent = t('logout'); $('#outBtn').onclick = doLogout;
+  $('#sub').textContent = ME.full_name || ME.username;
+  app.innerHTML = `<p class="muted">${t('loading')}</p>`;
+  try { await loadBase(); } catch (e) { app.innerHTML = `<div class="banner bad">${esc(errMsg(e))}</div>`; return; }
+  const nav = $('#tabs'); nav.classList.remove('hidden');
+  nav.innerHTML = TABS.map(([k, l]) => `<button data-tab="${k}">${t(l)}</button>`).join('');
+  nav.onclick = e => { const b = e.target.closest('[data-tab]'); if (b) { TAB = b.dataset.tab; sessionStorage.setItem('fs_tab', TAB); renderTab(); } };
+  renderTab();
+}
+
+function firstSetup() {
+  const m = openModal(`<h2>${t('firstSetup')}</h2>
+    <p class="muted">Only works once, while the store has no owner. / ባለቤት ሳይኖር አንድ ጊዜ ብቻ ይሰራል።</p>
+    <label>${t('fullName')}</label><input id="fn">
+    <label>${t('username')}</label><input id="fu" autocapitalize="none">
+    <label>${t('password')} (6+)</label><input id="fp" type="password">
+    <button class="primary" id="fs">${t('createOwner')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+  $('#fs', m).onclick = guard(async () => {
+    const u = $('#fu', m).value.trim().toLowerCase(), p = $('#fp', m).value;
+    if (!u || p.length < 6) throw new Error('Username and a 6+ character password are needed');
+    const { data, error } = await sb.auth.signUp({ email: toEmail(u), password: p });
+    if (error) throw error;
+    if (!data.session) {
+      const r = await sb.auth.signInWithPassword({ email: toEmail(u), password: p });
+      if (r.error) throw new Error('Supabase is asking to confirm the email. Turn OFF "Confirm email" in Supabase → Authentication → Sign In / Providers → Email, then try again.');
+    }
+    await rpc('fs_claim_owner', { p_username: u, p_full_name: $('#fn', m).value.trim() });
+    m.remove(); toast('✔', 'ok'); start();
+  });
+}
+
+function renderTab() {
+  $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
+  const f = { today: tabToday, items: tabItems, carp: tabCarp, owed: tabOwed, cash: tabCash, exp: tabExp, rep: tabRep, staff: tabStaff, set: tabSet }[TAB] || tabToday;
+  app.innerHTML = `<p class="muted">${t('loading')}</p>`;
+  guard(f)(app);
+}
+
+/* =================== DAILY =================== */
+async function tabToday(el) {
+  const td = addisToday(), d = STATE.day || td;
+  const [sales, pays, exps, rest, recent] = await Promise.all([
+    q(sb.from('fs_sales').select('*,fs_sale_items(qty,unit_price,unit_cost,item_id),fs_payments(amount,account_id,status,paid_on)').eq('sale_date', d).order('created_at', { ascending: false })),
+    q(sb.from('fs_payments').select('amount,account_id').eq('paid_on', d).eq('status', 'ok')),
+    q(sb.from('fs_expenses').select('amount,category').eq('exp_date', d)),
+    q(sb.from('fs_stock_moves').select('total_cost').eq('kind', 'restock').eq('move_date', d).not('account_id', 'is', null)),
+    q(sb.from('fs_sales').select('sale_date').eq('status', 'ok').gte('sale_date', addDays(td, -13)))
+  ]);
+  const ok = sales.filter(s => s.status === 'ok');
+  const tot = ok.reduce((a, s) => a + +s.total, 0);
+  const gp = ok.reduce((a, s) => a + s.fs_sale_items.reduce((b, i) => b + i.qty * (i.unit_price - i.unit_cost), 0), 0);
+  const recv = pays.reduce((a, p) => a + +p.amount, 0), ex = exps.reduce((a, e) => a + +e.amount, 0), rs = rest.reduce((a, r) => a + +r.total_cost, 0);
+  const byAcc = {}; pays.forEach(p => byAcc[p.account_id] = (byAcc[p.account_id] || 0) + +p.amount);
+  const have = new Set(recent.map(r => r.sale_date)); const missed = [];
+  for (let i = 13; i >= 0; i--) { const x = addDays(td, -i); if (!have.has(x)) missed.push(x); }
+
+  el.innerHTML = `
+    <div class="card"><label>${t('date')}</label><input type="date" id="dd" max="${td}" value="${d}"><div class="muted" style="margin-top:4px">${niceDate(d)}</div></div>
+    ${missed.length ? `<div class="banner">⚠️ ${t('missedDays')} (14 days):<div class="chips">${missed.map(x => `<button class="chip" data-day="${x}">${x.slice(5)} · ${ethDate(x).split(',')[0]}</button>`).join('')}</div></div>` : ''}
+    <div class="kpis">
+      <div class="kpi"><span>${t('salesTotal')} (${ok.length})</span><b>${fmt(tot)}</b></div>
+      <div class="kpi"><span>${t('received')}</span><b>${fmt(recv)}</b></div>
+      <div class="kpi"><span>${t('grossProfit')}</span><b>${fmt(gp)}</b></div>
+      <div class="kpi"><span>${t('expensesW')}</span><b>${fmt(ex)}</b></div>
+      <div class="kpi"><span>${t('restockPaid')}</span><b>${fmt(rs)}</b></div>
+      <div class="kpi"><span>${t('netCash')}</span><b class="${recv - ex - rs < 0 ? 'bad' : 'good'}">${fmt(recv - ex - rs)}</b></div>
+    </div>
+    <div class="card"><h3>${t('byAccount')}</h3>${Object.keys(byAcc).length ? `<table>${Object.entries(byAcc).map(([a, v]) => `<tr><td>${esc(accName(+a))}</td><td class="n">${fmt(v)}</td></tr>`).join('')}</table>` : `<p class="muted">—</p>`}</div>
+    <button class="primary" id="addSale" style="margin:0 0 12px">+ ${t('addSale')}</button>
+    <div class="card"><h3>${t('sales')} — ${sales.length}</h3>${sales.length ? sales.map(saleCard).join('') : `<p class="muted">${t('noSales')}</p>`}</div>`;
+  $('#dd').onchange = e => { STATE.day = e.target.value || td; renderTab(); };
+  $$('[data-day]').forEach(b => b.onclick = () => { STATE.day = b.dataset.day; renderTab(); });
+  $('#addSale').onclick = guard(async () => {
+    const [cat, accs] = await Promise.all([loadCatalog(), loadAccounts()]);
+    const m = openModal(`<div class="row" style="justify-content:space-between"><h2 style="margin:0">${t('addSale')}</h2><button class="btn" data-close>${t('close')}</button></div><div id="sf" style="margin-top:10px"></div>`);
+    mountSaleForm($('#sf', m), { role: 'admin', anyDate: true, date: d, catalog: cat, accounts: accs, onSaved: () => { loadBase().then(() => { if (!document.body.contains(m)) renderTab(); }); } });
+    new MutationObserver((_, o) => { if (!document.body.contains(m)) { o.disconnect(); renderTab(); } }).observe(document.body, { childList: true });
+  });
+  bindSaleButtons(el);
+}
+function saleCard(s) {
+  const pd = s.fs_payments.filter(p => p.status === 'ok').reduce((a, p) => a + +p.amount, 0);
+  const tm = new Date(s.created_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Addis_Ababa' });
+  return `<div class="list-sale">
+    <div class="row" style="justify-content:space-between"><span class="muted">${esc(staffName(s.created_by))} · ${tm}
+      ${s.entered_late ? `<span class="tag warn">${t('late')}</span>` : ''}${s.delivery_status === 'pending' ? `<span class="tag">${t('pending')}</span>` : ''}${s.status === 'void' ? `<span class="tag bad">${t('cancelled')}</span>` : ''}</span><b>${fmt(s.total)}</b></div>
+    <div>${s.fs_sale_items.map(i => `${i.qty} × ${esc(itemFull(itemById(i.item_id)))} @ ${fmt(i.unit_price)}`).join('<br>')}</div>
+    <div class="muted">${s.fs_payments.filter(p => p.status === 'ok').map(p => `${esc(accName(p.account_id))}: ${fmt(p.amount)}`).join(' · ') || '—'}</div>
+    ${s.customer_name || s.customer_phone ? `<div class="muted">👤 ${esc(s.customer_name || '')} ${esc(s.customer_phone || '')}</div>` : ''}
+    ${s.note ? `<div class="muted">📝 ${esc(s.note)}</div>` : ''}
+    ${s.status === 'void' ? `<div class="bad">${esc(s.void_reason || '')}</div>` : `<div class="row" style="justify-content:flex-end;margin-top:6px">
+      ${s.total - pd > 0.001 ? `<span class="warn" style="margin-right:auto">${t('balance')}: ${fmt(s.total - pd)}</span><button class="btn sm" data-collect="${s.id}" data-bal="${s.total - pd}">${t('collect')}</button>` : ''}
+      <button class="btn sm bad" data-void="${s.id}">${t('voidSale')}</button></div>`}
+  </div>`;
+}
+function bindSaleButtons(el) {
+  $$('[data-void]', el).forEach(b => b.onclick = () => {
+    const m = openModal(`<h2>${t('voidSale')}</h2><p class="muted">Stock goes back and the payments are cancelled.</p><label>${t('reason')}</label><input id="vr">
+      <button class="primary" id="vs" style="background:var(--bad)">${t('voidSale')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+    $('#vs', m).onclick = guard(async () => { await rpc('fs_void_sale', { p_sale: b.dataset.void, p_reason: $('#vr', m).value }); m.remove(); await loadBase(); renderTab(); });
+  });
+  $$('[data-collect]', el).forEach(b => b.onclick = () => collectModal(b.dataset.collect, +b.dataset.bal));
+}
+function collectModal(id, bal) {
+  const m = openModal(`<h2>${t('collect')}</h2><p>${t('balance')}: <b>${money(bal)}</b></p>
+    <label>${t('account')}</label><select id="ca">${accOptions()}</select>
+    <label>${t('amount')}</label><input id="cm" type="number" inputmode="decimal" value="${bal}">
+    <label>${t('date')}</label><input id="cd" type="date" max="${addisToday()}" value="${addisToday()}">
+    <button class="primary" id="cs">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+  $('#cs', m).onclick = guard(async () => { await rpc('fs_add_payment', { p_sale: id, p_account: +$('#ca', m).value, p_amount: num($('#cm', m).value), p_date: $('#cd', m).value }); m.remove(); toast(t('saved'), 'ok'); renderTab(); });
+}
+
+/* =================== ITEMS =================== */
+async function tabItems(el) {
+  await loadBase();
+  const st = STATE.items || (STATE.items = { q: '', cat: '', hidden: false });
+  el.innerHTML = `<div class="card">
+      <div class="grid2"><input id="iq" type="search" placeholder="${t('searchItems')}" value="${esc(st.q)}">
+      <select id="ic"><option value="">${t('all')}</option>${CATEGORIES.map(c => `<option value="${esc(c)}" ${st.cat === c ? 'selected' : ''}>${esc(tCat(c))}</option>`).join('')}</select></div>
+      <div class="row" style="justify-content:space-between;margin-top:8px"><label style="margin:0"><input type="checkbox" id="ih" style="width:auto" ${st.hidden ? 'checked' : ''}> ${t('showHidden')}</label>
+      <button class="btn brand" id="iadd">+ ${t('addItem')}</button></div></div>
+    <div class="card tablewrap" id="ilist"></div>`;
+  const draw = () => {
+    const qq = st.q.toLowerCase();
+    const list = ITEMS.filter(i => (st.hidden || i.active) && (!st.cat || i.category === st.cat) && (!qq || itemFull(i).toLowerCase().includes(qq)));
+    $('#ilist').innerHTML = `<table><tr><th>${t('name')}</th><th class="n">${t('sellPrice')}</th><th class="n">${t('costPrice')}</th><th class="n">${t('stock')}</th><th></th></tr>
+      ${list.map(i => `<tr>
+        <td><b>${esc(i.name)}</b>${i.carpenter_id ? `<br><span class="tag">🔨 ${esc(carpName(i.carpenter_id))}</span>` : ''}${!i.active ? `<span class="tag bad">${t('inactive')}</span>` : ''}${+i.sell_price === 0 ? `<span class="tag warn">no price</span>` : ''}
+          <br><span class="muted">${esc(tCat(i.category))}${i.size ? ' · ' + esc(i.size) : ''}${i.material ? ' · ' + esc(i.material) : ''}${i.variant ? ' · ' + esc(i.variant) : ''}</span></td>
+        <td class="n">${fmt(i.sell_price)}${i.min_price != null ? `<br><span class="muted">min ${fmt(i.min_price)}</span>` : ''}</td>
+        <td class="n">${fmt(i.cost_price)}</td>
+        <td class="n"><b class="${i.stock <= i.reorder_level ? 'bad' : ''}">${i.stock}</b></td>
+        <td class="n"><button class="btn sm" data-ie="${i.id}">${t('edit')}</button><br><button class="btn sm" data-ir="${i.id}" style="margin-top:4px">${t('restock')}</button><br><button class="btn sm" data-ia="${i.id}" style="margin-top:4px">${t('adjust')}</button></td>
+      </tr>`).join('')}</table>${list.length ? '' : `<p class="muted">${t('noItems')}</p>`}`;
+    $$('[data-ie]').forEach(b => b.onclick = () => itemForm(ITEMS.find(i => i.id == b.dataset.ie)));
+    $$('[data-ir]').forEach(b => b.onclick = () => restockForm(ITEMS.find(i => i.id == b.dataset.ir)));
+    $$('[data-ia]').forEach(b => b.onclick = () => adjustForm(ITEMS.find(i => i.id == b.dataset.ia)));
+  };
+  $('#iq').oninput = e => { st.q = e.target.value; draw(); };
+  $('#ic').onchange = e => { st.cat = e.target.value; draw(); };
+  $('#ih').onchange = e => { st.hidden = e.target.checked; draw(); };
+  $('#iadd').onclick = () => itemForm(null);
+  draw();
+}
+function carpOptions(sel) { return `<option value="">—</option>` + CARPS.filter(c => c.active || c.id === sel).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('') + `<option value="new">+ ${t('addCarp')}</option>`; }
+function itemForm(it) {
+  const isNew = !it; it = it || { category: 'Bed', reorder_level: 1, active: true, cost_price: 0, sell_price: 0 };
+  const m = openModal(`<h2>${isNew ? t('addItem') : t('edit')}</h2>
+    <div class="grid2">
+      <div><label>${t('category')}</label><select id="f_cat">${CATEGORIES.map(c => `<option value="${esc(c)}" ${it.category === c ? 'selected' : ''}>${esc(tCat(c))}</option>`).join('')}</select></div>
+      <div><label>${t('carpenter')}</label><select id="f_carp">${carpOptions(it.carpenter_id)}</select></div>
+      <div><label>${t('size')}</label><input id="f_size" value="${esc(it.size || '')}" placeholder="1.20m"></div>
+      <div><label>${t('material')}</label><input id="f_mat" list="mats" value="${esc(it.material || '')}" placeholder="MDF"></div>
+      <div><label>${t('variant')}</label><input id="f_var" value="${esc(it.variant || '')}" placeholder="Small / Big / 24cm"></div>
+      <div><label>${t('reorder')}</label><input id="f_re" type="number" value="${it.reorder_level}"></div>
+    </div>
+    <datalist id="mats"><option>MDF</option><option>Chipwood</option><option>Banded edge</option><option>Painted</option><option>Solid wood</option></datalist>
+    <label>${t('name')}</label><input id="f_name" value="${esc(it.name || '')}" placeholder="Bed 1.50m MDF">
+    <div class="grid3">
+      <div><label>${t('costPrice')}</label><input id="f_cost" type="number" inputmode="decimal" value="${it.cost_price}"></div>
+      <div><label>${t('sellPrice')}</label><input id="f_sell" type="number" inputmode="decimal" value="${it.sell_price}"></div>
+      <div><label>${t('minPrice')}</label><input id="f_min" type="number" inputmode="decimal" value="${it.min_price ?? ''}" placeholder="= ${t('sellPrice')}"></div>
+    </div>
+    ${isNew ? `<label>${t('openingStock')}</label><input id="f_stock" type="number" value="0">` : `<label><input type="checkbox" id="f_act" style="width:auto" ${it.active ? 'checked' : ''}> ${t('active')}</label>`}
+    <p class="muted" id="f_dup"></p>
+    <button class="primary" id="f_save">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>
+    ${isNew ? '' : `<button class="btn" id="f_hist" style="width:100%;margin-top:8px">${t('priceHistory')}</button><div id="f_h"></div>`}`);
+  const autoName = () => { const n = [$('#f_cat', m).value, $('#f_size', m).value, $('#f_mat', m).value, $('#f_var', m).value].map(v => v.trim()).filter(Boolean).join(' '); if (isNew && !m._typed) $('#f_name', m).value = n; dupCheck(); };
+  const dupCheck = () => {
+    const nm = $('#f_name', m).value.trim().toLowerCase(), cp = $('#f_carp', m).value;
+    const d = ITEMS.find(x => x.id !== it.id && x.name.trim().toLowerCase() === nm && String(x.carpenter_id || '') === cp);
+    $('#f_dup', m).innerHTML = d ? `<span class="bad">⚠️ Same item and same carpenter already exists. Pick a different carpenter or edit the existing one.</span>` : '';
+  };
+  ['#f_cat', '#f_size', '#f_mat', '#f_var'].forEach(s => { $(s, m).addEventListener('input', autoName); $(s, m).addEventListener('change', autoName); });
+  $('#f_name', m).addEventListener('input', () => { m._typed = true; dupCheck(); });
+  $('#f_carp', m).onchange = guard(async e => {
+    if (e.target.value === 'new') {
+      const n = prompt(t('addCarp') + ' — ' + t('name')); if (!n) { e.target.value = ''; return; }
+      const c = await q(sb.from('fs_carpenters').insert({ name: n.trim() }).select().single()); CARPS.push(c);
+      e.target.innerHTML = carpOptions(c.id);
+    }
+    dupCheck();
+  });
+  if (isNew) autoName();
+  $('#f_save', m).onclick = guard(async () => {
+    const row = {
+      category: $('#f_cat', m).value, carpenter_id: +$('#f_carp', m).value || null,
+      size: $('#f_size', m).value.trim() || null, material: $('#f_mat', m).value.trim() || null, variant: $('#f_var', m).value.trim() || null,
+      reorder_level: parseInt($('#f_re', m).value) || 0, name: $('#f_name', m).value.trim(),
+      cost_price: num($('#f_cost', m).value), sell_price: num($('#f_sell', m).value), min_price: $('#f_min', m).value === '' ? null : num($('#f_min', m).value)
+    };
+    if (!row.name) throw new Error(t('name') + '?');
+    if (row.min_price != null && row.min_price > row.sell_price) throw new Error(t('minPrice') + ' > ' + t('sellPrice'));
+    if (isNew) {
+      const ins = await q(sb.from('fs_items').insert(row).select().single());
+      const s = parseInt($('#f_stock', m).value) || 0;
+      if (s > 0) await rpc('fs_adjust_stock', { p_item: ins.id, p_new_stock: s, p_note: 'Opening stock' });
+    } else {
+      row.active = $('#f_act', m).checked;
+      await q(sb.from('fs_items').update(row).eq('id', it.id));
+    }
+    m.remove(); toast('✔', 'ok'); await loadBase(); renderTab();
+  });
+  if (!isNew) $('#f_hist', m).onclick = guard(async () => {
+    const h = await q(sb.from('fs_price_history').select('*').eq('item_id', it.id).order('changed_at', { ascending: false }).limit(30));
+    $('#f_h', m).innerHTML = h.length ? `<table><tr><th>${t('date')}</th><th class="n">${t('sellPrice')}</th><th class="n">${t('minPrice')}</th><th>${t('by')}</th></tr>${h.map(x => `<tr><td>${x.changed_at.slice(0, 10)}</td><td class="n">${fmt(x.old_price)} → ${fmt(x.new_price)}</td><td class="n">${x.old_min == null ? '—' : fmt(x.old_min)} → ${x.new_min == null ? '—' : fmt(x.new_min)}</td><td>${esc(staffName(x.changed_by))}</td></tr>`).join('')}</table>` : '<p class="muted">—</p>';
+  });
+}
+function restockForm(it) {
+  const m = openModal(`<h2>${t('restock')}</h2><p><b>${esc(itemFull(it))}</b> · ${t('stock')}: ${it.stock}</p>
+    <div class="grid2"><div><label>${t('qtyAdded')}</label><input id="r_q" type="number" value="1"></div>
+    <div><label>${t('unitCost')}</label><input id="r_c" type="number" inputmode="decimal" value="${it.cost_price}"></div></div>
+    <label>${t('paidFrom')}</label><select id="r_a">${accOptions(null, `<option value="">${t('notPaidYet')}</option>`)}</select>
+    <label>${t('date')}</label><input id="r_d" type="date" max="${addisToday()}" value="${addisToday()}">
+    <label>${t('note')}</label><input id="r_n">
+    <p class="muted" id="r_t"></p>
+    <button class="primary" id="r_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+  const tot = () => $('#r_t', m).textContent = t('total') + ': ' + money(num($('#r_q', m).value) * num($('#r_c', m).value));
+  $('#r_q', m).oninput = tot; $('#r_c', m).oninput = tot; tot();
+  $('#r_s', m).onclick = guard(async () => {
+    await rpc('fs_restock', { p_item: it.id, p_qty: parseInt($('#r_q', m).value), p_unit_cost: num($('#r_c', m).value), p_account: +$('#r_a', m).value || null, p_note: $('#r_n', m).value, p_date: $('#r_d', m).value });
+    m.remove(); toast('✔', 'ok'); await loadBase(); renderTab();
+  });
+}
+function adjustForm(it) {
+  const m = openModal(`<h2>${t('adjust')}</h2><p><b>${esc(itemFull(it))}</b> · ${t('stock')}: ${it.stock}</p>
+    <label>${t('newCount')}</label><input id="a_q" type="number" value="${it.stock}">
+    <label>${t('reason')}</label><input id="a_n" placeholder="Stock count / damaged / …">
+    <button class="primary" id="a_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+  $('#a_s', m).onclick = guard(async () => { await rpc('fs_adjust_stock', { p_item: it.id, p_new_stock: parseInt($('#a_q', m).value), p_note: $('#a_n', m).value }); m.remove(); toast('✔', 'ok'); await loadBase(); renderTab(); });
+}
+
+/* =================== CARPENTERS =================== */
+async function tabCarp(el) {
+  await loadBase();
+  const [rest, pays] = await Promise.all([
+    fetchAll(() => sb.from('fs_stock_moves').select('carpenter_id,total_cost,account_id').eq('kind', 'restock').is('account_id', null)),
+    fetchAll(() => sb.from('fs_expenses').select('carpenter_id,amount').eq('category', 'Carpenter payment'))
+  ]);
+  const owed = {};
+  rest.forEach(r => owed[r.carpenter_id] = (owed[r.carpenter_id] || 0) + +r.total_cost);
+  pays.forEach(p => owed[p.carpenter_id] = (owed[p.carpenter_id] || 0) - +p.amount);
+  el.innerHTML = `<div class="card"><button class="btn brand" id="cadd">+ ${t('addCarp')}</button>
+    <p class="muted">The carpenter's name is shown on every item, so the same kind of item from different carpenters is kept apart.</p></div>
+    <div class="card tablewrap"><table><tr><th>${t('name')}</th><th>${t('phone')}</th><th class="n">${t('items')}</th><th class="n">${t('owed')}</th><th></th></tr>
+    ${CARPS.map(c => `<tr><td><b>${esc(c.name)}</b>${c.active ? '' : `<span class="tag bad">${t('inactive')}</span>`}${c.note ? `<br><span class="muted">${esc(c.note)}</span>` : ''}</td>
+      <td>${c.phone ? `<a href="tel:${esc(c.phone)}">${esc(c.phone)}</a>` : ''}</td>
+      <td class="n">${ITEMS.filter(i => i.carpenter_id === c.id && i.active).length}</td>
+      <td class="n ${owed[c.id] > 0 ? 'warn' : ''}">${fmt(owed[c.id] || 0)}</td>
+      <td class="n"><button class="btn sm" data-ce="${c.id}">${t('edit')}</button><br><button class="btn sm" data-cp="${c.id}" style="margin-top:4px">${t('payCarp')}</button></td></tr>`).join('')}</table></div>`;
+  const form = c => {
+    c = c || { active: true };
+    const m = openModal(`<h2>${c.id ? t('edit') : t('addCarp')}</h2><label>${t('name')}</label><input id="c_n" value="${esc(c.name || '')}">
+      <label>${t('phone')}</label><input id="c_p" value="${esc(c.phone || '')}" inputmode="tel"><label>${t('note')}</label><input id="c_o" value="${esc(c.note || '')}">
+      ${c.id ? `<label><input type="checkbox" id="c_a" style="width:auto" ${c.active ? 'checked' : ''}> ${t('active')}</label>` : ''}
+      <button class="primary" id="c_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+    $('#c_s', m).onclick = guard(async () => {
+      const row = { name: $('#c_n', m).value.trim(), phone: $('#c_p', m).value.trim() || null, note: $('#c_o', m).value.trim() || null };
+      if (!row.name) throw new Error(t('name') + '?');
+      if (c.id) { row.active = $('#c_a', m).checked; await q(sb.from('fs_carpenters').update(row).eq('id', c.id)); } else await q(sb.from('fs_carpenters').insert(row));
+      m.remove(); renderTab();
+    });
+  };
+  $('#cadd').onclick = () => form();
+  $$('[data-ce]').forEach(b => b.onclick = () => form(CARPS.find(c => c.id == b.dataset.ce)));
+  $$('[data-cp]').forEach(b => b.onclick = () => expenseForm({ category: 'Carpenter payment', carpenter_id: +b.dataset.cp, amount: Math.max(0, owed[+b.dataset.cp] || 0) || '' }));
+}
+
+/* =================== BALANCES OWED + PENDING DELIVERY =================== */
+async function tabOwed(el) {
+  const rows = await fetchAll(() => sb.from('fs_sale_balances').select('*').order('sale_date'));
+  const owing = rows.filter(r => +r.balance > 0.001), pend = rows.filter(r => r.delivery_status === 'pending');
+  const tot = owing.reduce((a, r) => a + +r.balance, 0);
+  el.innerHTML = `<div class="kpis"><div class="kpi"><span>${t('owing')}</span><b>${fmt(tot)}</b></div><div class="kpi"><span>${t('pending')}</span><b>${pend.length}</b></div></div>
+    <div class="card tablewrap"><h3>${t('owing')}</h3>${owing.length ? `<table><tr><th>${t('date')}</th><th>${t('customer')}</th><th class="n">${t('total')}</th><th class="n">${t('balance')}</th><th></th></tr>
+      ${owing.map(r => `<tr><td>${r.sale_date}<br><span class="muted">${esc(staffName(r.created_by))}</span></td><td>${esc(r.customer_name || '')}<br>${r.customer_phone ? `<a href="tel:${esc(r.customer_phone)}">${esc(r.customer_phone)}</a>` : ''}</td>
+        <td class="n">${fmt(r.total)}</td><td class="n warn"><b>${fmt(r.balance)}</b></td><td class="n"><button class="btn sm" data-collect="${r.id}" data-bal="${r.balance}">${t('collect')}</button></td></tr>`).join('')}</table>` : '<p class="muted">—</p>'}</div>
+    <div class="card tablewrap"><h3>${t('pending')}</h3>${pend.length ? `<table>${pend.map(r => `<tr><td>${r.sale_date}</td><td>${esc(r.customer_name || '')} ${esc(r.customer_phone || '')}</td><td class="n"><button class="btn sm" data-deliv="${r.id}">✔ ${t('delivered')}</button></td></tr>`).join('')}</table>` : '<p class="muted">—</p>'}</div>`;
+  bindSaleButtons(el);
+  $$('[data-deliv]').forEach(b => b.onclick = guard(async () => { await q(sb.from('fs_sales').update({ delivery_status: 'delivered' }).eq('id', b.dataset.deliv)); renderTab(); }));
+}
+
+/* =================== CASH FLOW =================== */
+async function tabCash(el) {
+  await loadBase();
+  const st = STATE.cash; if (!st.preset) st.preset = 'month';
+  const pp = periodPicker(st, renderTab);
+  const [bal, pays, exps, rest, trs] = await Promise.all([
+    q(sb.from('fs_account_balances').select('*').order('sort').order('id')),
+    fetchAll(() => sb.from('fs_payments').select('paid_on,account_id,amount,sale_id').eq('status', 'ok').gte('paid_on', pp.from).lte('paid_on', pp.to)),
+    fetchAll(() => sb.from('fs_expenses').select('exp_date,account_id,amount,category,note').gte('exp_date', pp.from).lte('exp_date', pp.to)),
+    fetchAll(() => sb.from('fs_stock_moves').select('move_date,account_id,total_cost,item_id').eq('kind', 'restock').not('account_id', 'is', null).gte('move_date', pp.from).lte('move_date', pp.to)),
+    fetchAll(() => sb.from('fs_transfers').select('*').gte('tr_date', pp.from).lte('tr_date', pp.to))
+  ]);
+  const balOf = a => +a.opening_balance + +a.received + +a.transfers_in - +a.expenses - +a.restock_paid - +a.transfers_out;
+  const days = {}, acc = {};
+  const add = (d, a, i, o) => { days[d] = days[d] || { i: 0, o: 0 }; days[d].i += i; days[d].o += o; acc[a] = acc[a] || { i: 0, o: 0 }; acc[a].i += i; acc[a].o += o; };
+  pays.forEach(p => add(p.paid_on, p.account_id, +p.amount, 0));
+  exps.forEach(e => add(e.exp_date, e.account_id, 0, +e.amount));
+  rest.forEach(r => add(r.move_date, r.account_id, 0, +r.total_cost));
+  trs.forEach(x => { acc[x.from_account] = acc[x.from_account] || { i: 0, o: 0 }; acc[x.to_account] = acc[x.to_account] || { i: 0, o: 0 }; acc[x.from_account].o += +x.amount; acc[x.to_account].i += +x.amount; });
+  const dk = Object.keys(days).sort().reverse();
+  el.innerHTML = `
+    <div class="card tablewrap"><h3>${t('balanceNow')}</h3><table><tr><th>${t('account')}</th><th class="n">${t('balanceNow')}</th><th></th></tr>
+      ${bal.map(a => `<tr><td>${esc(a.name)}${a.active ? '' : `<span class="tag bad">${t('inactive')}</span>`}</td><td class="n"><b>${fmt(balOf(a))}</b></td><td class="n"><button class="btn sm" data-ae="${a.id}">${t('edit')}</button></td></tr>`).join('')}
+      <tr><td><b>${t('total')}</b></td><td class="n"><b>${fmt(bal.filter(a => a.active).reduce((s, a) => s + balOf(a), 0))}</b></td><td></td></tr></table>
+      <div class="row" style="margin-top:8px"><button class="btn" id="aadd">+ ${t('account')}</button><button class="btn brand" id="trbtn">⇄ ${t('transfer')}</button></div>
+      <p class="muted">Balance = opening balance + money received + transfers in − expenses − paid for stock − transfers out.</p></div>
+    ${pp.html}
+    <div class="card tablewrap"><h3>${t('account')}</h3><table><tr><th></th><th class="n">${t('inW')}</th><th class="n">${t('outW')}</th><th class="n">Net</th></tr>
+      ${Object.entries(acc).map(([a, v]) => `<tr><td>${esc(accName(+a))}</td><td class="n good">${fmt(v.i)}</td><td class="n bad">${fmt(v.o)}</td><td class="n">${fmt(v.i - v.o)}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">—</td></tr>'}</table></div>
+    <div class="card tablewrap"><h3>${t('daily')}</h3><table><tr><th>${t('date')}</th><th class="n">${t('inW')}</th><th class="n">${t('outW')}</th><th class="n">Net</th></tr>
+      ${dk.map(d => `<tr><td>${d}<br><span class="muted">${ethDate(d)}</span></td><td class="n good">${fmt(days[d].i)}</td><td class="n bad">${fmt(days[d].o)}</td><td class="n"><b>${fmt(days[d].i - days[d].o)}</b></td></tr>`).join('') || '<tr><td colspan=4 class="muted">—</td></tr>'}
+      <tr><td><b>${t('total')}</b></td><td class="n"><b>${fmt(dk.reduce((s, d) => s + days[d].i, 0))}</b></td><td class="n"><b>${fmt(dk.reduce((s, d) => s + days[d].o, 0))}</b></td><td class="n"><b>${fmt(dk.reduce((s, d) => s + days[d].i - days[d].o, 0))}</b></td></tr></table></div>
+    ${trs.length ? `<div class="card tablewrap"><h3>${t('transfer')}</h3><table>${trs.map(x => `<tr><td>${x.tr_date}</td><td>${esc(accName(x.from_account))} → ${esc(accName(x.to_account))}<br><span class="muted">${esc(x.note || '')}</span></td><td class="n">${fmt(x.amount)}</td></tr>`).join('')}</table></div>` : ''}`;
+  const accForm = a => {
+    a = a || { kind: 'bank', opening_balance: 0, active: true, sort: ACCS.length + 1 };
+    const m = openModal(`<h2>${t('account')}</h2><label>${t('name')}</label><input id="x_n" value="${esc(a.name || '')}">
+      <label>Type</label><select id="x_k">${['bank', 'mobile', 'cash'].map(k => `<option ${a.kind === k ? 'selected' : ''}>${k}</option>`).join('')}</select>
+      <label>${t('opening')}</label><input id="x_o" type="number" inputmode="decimal" value="${a.opening_balance}">
+      <label><input type="checkbox" id="x_a" style="width:auto" ${a.active ? 'checked' : ''}> ${t('active')}</label>
+      <button class="primary" id="x_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+    $('#x_s', m).onclick = guard(async () => {
+      const row = { name: $('#x_n', m).value.trim(), kind: $('#x_k', m).value, opening_balance: num($('#x_o', m).value), active: $('#x_a', m).checked };
+      if (!row.name) throw new Error(t('name') + '?');
+      if (a.id) await q(sb.from('fs_accounts').update(row).eq('id', a.id)); else await q(sb.from('fs_accounts').insert({ ...row, sort: a.sort }));
+      localStorage.removeItem('fs_accounts'); m.remove(); renderTab();
+    });
+  };
+  $$('[data-ae]').forEach(b => b.onclick = () => accForm(ACCS.find(a => a.id == b.dataset.ae)));
+  $('#aadd').onclick = () => accForm();
+  $('#trbtn').onclick = () => {
+    const m = openModal(`<h2>${t('transfer')}</h2><p class="muted">Example: cash taken from the shop and deposited into Bekele CBE Account 1.</p>
+      <label>${t('from')}</label><select id="t_f">${accOptions()}</select><label>${t('to')}</label><select id="t_t">${accOptions()}</select>
+      <label>${t('amount')}</label><input id="t_a" type="number" inputmode="decimal"><label>${t('date')}</label><input id="t_d" type="date" max="${addisToday()}" value="${addisToday()}">
+      <label>${t('note')}</label><input id="t_n"><button class="primary" id="t_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+    $('#t_s', m).onclick = guard(async () => {
+      const row = { from_account: +$('#t_f', m).value, to_account: +$('#t_t', m).value, amount: num($('#t_a', m).value), tr_date: $('#t_d', m).value, note: $('#t_n', m).value.trim() || null };
+      if (row.from_account === row.to_account) throw new Error(t('from') + ' = ' + t('to'));
+      if (row.amount <= 0) throw new Error(t('amount') + '?');
+      await q(sb.from('fs_transfers').insert(row)); m.remove(); renderTab();
+    });
+  };
+}
+
+/* =================== EXPENSES =================== */
+function expenseForm(pre = {}) {
+  const m = openModal(`<h2>${t('addExpense')}</h2>
+    <label>${t('expenseCat')}</label><select id="e_c">${EXP_CATS.map(c => `<option value="${c}" ${pre.category === c ? 'selected' : ''}>${esc(tExp(c))}</option>`).join('')}</select>
+    <div id="e_cw"><label>${t('carpenter')}</label><select id="e_cp">${CARPS.map(c => `<option value="${c.id}" ${c.id === pre.carpenter_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
+    <div class="grid2"><div><label>${t('amount')}</label><input id="e_a" type="number" inputmode="decimal" value="${pre.amount ?? ''}"></div>
+    <div><label>${t('date')}</label><input id="e_d" type="date" max="${addisToday()}" value="${addisToday()}"></div></div>
+    <label>${t('paidFrom')}</label><select id="e_ac">${accOptions((ACCS.find(a => a.kind === 'cash') || {}).id)}</select>
+    <label>${t('note')}</label><input id="e_n" placeholder="e.g. delivery to Bole, Abebe's salary for Tahsas">
+    <button class="primary" id="e_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+  const sh = () => $('#e_cw', m).classList.toggle('hidden', $('#e_c', m).value !== 'Carpenter payment'); sh(); $('#e_c', m).onchange = sh;
+  $('#e_s', m).onclick = guard(async () => {
+    const cat = $('#e_c', m).value;
+    const row = { category: cat, amount: num($('#e_a', m).value), exp_date: $('#e_d', m).value, account_id: +$('#e_ac', m).value, note: $('#e_n', m).value.trim() || null, carpenter_id: cat === 'Carpenter payment' ? (+$('#e_cp', m).value || null) : null };
+    if (row.amount <= 0) throw new Error(t('amount') + '?');
+    await q(sb.from('fs_expenses').insert(row)); m.remove(); toast('✔', 'ok'); renderTab();
+  });
+}
+async function tabExp(el) {
+  const st = STATE.exp; if (!st.preset) st.preset = 'month';
+  const pp = periodPicker(st, renderTab);
+  const rows = await fetchAll(() => sb.from('fs_expenses').select('*').gte('exp_date', pp.from).lte('exp_date', pp.to).order('exp_date', { ascending: false }).order('id', { ascending: false }));
+  const byCat = {}; rows.forEach(r => byCat[r.category] = (byCat[r.category] || 0) + +r.amount);
+  el.innerHTML = `<button class="primary" id="eadd" style="margin:0 0 12px">+ ${t('addExpense')}</button>${pp.html}
+    <div class="kpis">${Object.entries(byCat).map(([c, v]) => `<div class="kpi"><span>${esc(tExp(c))}</span><b>${fmt(v)}</b></div>`).join('')}<div class="kpi"><span>${t('total')}</span><b>${fmt(rows.reduce((a, r) => a + +r.amount, 0))}</b></div></div>
+    <div class="card tablewrap"><table><tr><th>${t('date')}</th><th>${t('expenseCat')}</th><th class="n">${t('amount')}</th><th></th></tr>
+    ${rows.map(r => `<tr><td>${r.exp_date}</td><td>${esc(tExp(r.category))}${r.carpenter_id ? ' · ' + esc(carpName(r.carpenter_id)) : ''}<br><span class="muted">${esc(accName(r.account_id))}${r.note ? ' · ' + esc(r.note) : ''}</span></td>
+      <td class="n">${fmt(r.amount)}</td><td class="n"><button class="btn sm bad" data-ed="${r.id}">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="muted">—</td></tr>'}</table></div>`;
+  $('#eadd').onclick = () => expenseForm();
+  $$('[data-ed]').forEach(b => b.onclick = guard(async () => { if (!confirm(t('confirmDelete'))) return; await q(sb.from('fs_expenses').delete().eq('id', b.dataset.ed)); renderTab(); }));
+}
+
+/* =================== REPORTS =================== */
+async function tabRep(el) {
+  await loadBase();
+  const st = STATE.rep;
+  const pp = periodPicker(st, renderTab);
+  const [lines, pays, exps, rest] = await Promise.all([
+    fetchAll(() => sb.from('fs_sale_lines').select('*').eq('status', 'ok').gte('sale_date', pp.from).lte('sale_date', pp.to)),
+    fetchAll(() => sb.from('fs_payments').select('amount').eq('status', 'ok').gte('paid_on', pp.from).lte('paid_on', pp.to)),
+    fetchAll(() => sb.from('fs_expenses').select('amount,category').gte('exp_date', pp.from).lte('exp_date', pp.to)),
+    fetchAll(() => sb.from('fs_stock_moves').select('total_cost').eq('kind', 'restock').not('account_id', 'is', null).gte('move_date', pp.from).lte('move_date', pp.to))
+  ]);
+  const owing = (await fetchAll(() => sb.from('fs_sale_balances').select('balance'))).reduce((a, r) => a + Math.max(0, +r.balance), 0);
+  const end = pp.to > addisToday() ? addisToday() : pp.to;
+  const nDays = Math.max(1, daysBetween(pp.from, end) + 1);
+  const rev = lines.reduce((a, l) => a + +l.line_total, 0), cogs = lines.reduce((a, l) => a + l.qty * l.unit_cost, 0);
+  const ex = exps.reduce((a, e) => a + +e.amount, 0), rs = rest.reduce((a, r) => a + +r.total_cost, 0), recv = pays.reduce((a, p) => a + +p.amount, 0);
+  const saleIds = new Set(lines.map(l => l.sale_id));
+  const grp = (keyFn) => { const m = {}; lines.forEach(l => { const k = keyFn(l); m[k] = m[k] || { qty: 0, rev: 0, gp: 0, sales: new Set(), late: new Set() }; const g = m[k]; g.qty += l.qty; g.rev += +l.line_total; g.gp += l.qty * (l.unit_price - l.unit_cost); g.sales.add(l.sale_id); if (l.entered_late) g.late.add(l.sale_id); }); return m; };
+  const byItem = grp(l => l.item_id), byCat = grp(l => l.category), byCarp = grp(l => l.carpenter_id || 0), byStaff = grp(l => l.created_by);
+  const best = Object.entries(byItem).sort((a, b) => b[1].qty - a[1].qty || b[1].rev - a[1].rev);
+  const notSold = ITEMS.filter(i => i.active && +i.sell_price > 0 && !byItem[i.id]);
+  const restockList = ITEMS.filter(i => i.active).map(i => { const sold = byItem[i.id] ? byItem[i.id].qty : 0; const perWeek = sold / nDays * 7; return { i, sold, wk: perWeek > 0 ? i.stock / perWeek : Infinity }; })
+    .filter(x => x.i.stock <= x.i.reorder_level || x.wk < 2).sort((a, b) => a.wk - b.wk || a.i.stock - b.i.stock);
+  const newItems = ITEMS.filter(i => { const d = new Date(i.created_at).toLocaleDateString('en-CA', { timeZone: 'Africa/Addis_Ababa' }); return d >= pp.from && d <= pp.to; });
+  const daysWith = new Set(lines.map(l => l.sale_date)); const missed = [];
+  for (let d = pp.from; d <= end; d = addDays(d, 1)) if (!daysWith.has(d)) missed.push(d);
+  // same item from different carpenters
+  const keyOf = i => [i.category, (i.size || '').toLowerCase(), (i.material || '').toLowerCase(), (i.variant || '').toLowerCase()].join('|');
+  const groups = {}; ITEMS.filter(i => i.active).forEach(i => (groups[keyOf(i)] = groups[keyOf(i)] || []).push(i));
+  const multi = Object.values(groups).filter(g => new Set(g.map(i => i.carpenter_id || 0)).size > 1);
+  const tbl = (head, rows) => `<div class="tablewrap"><table><tr>${head.map((h, ix) => `<th class="${ix ? 'n' : ''}">${h}</th>`).join('')}</tr>${rows.join('') || `<tr><td colspan="${head.length}" class="muted">—</td></tr>`}</table></div>`;
+  const tr = cells => `<tr>${cells.map((c, ix) => `<td class="${ix ? 'n' : ''}">${c}</td>`).join('')}</tr>`;
+
+  el.innerHTML = `${pp.html}
+    <div class="kpis">
+      <div class="kpi"><span>${t('revenue')} (${saleIds.size} ${t('sales')})</span><b>${fmt(rev)}</b></div>
+      <div class="kpi"><span>${t('cogs')}</span><b>${fmt(cogs)}</b></div>
+      <div class="kpi"><span>${t('grossProfit')}</span><b>${fmt(rev - cogs)}</b></div>
+      <div class="kpi"><span>${t('expensesW')}</span><b>${fmt(ex)}</b></div>
+      <div class="kpi"><span>${t('netProfit')}</span><b class="${rev - cogs - ex < 0 ? 'bad' : 'good'}">${fmt(rev - cogs - ex)}</b></div>
+      <div class="kpi"><span>${t('received')}</span><b>${fmt(recv)}</b></div>
+      <div class="kpi"><span>${t('restockPaid')}</span><b>${fmt(rs)}</b></div>
+      <div class="kpi"><span>${t('owing')}</span><b>${fmt(owing)}</b></div>
+    </div>
+    <div class="row" style="margin-bottom:12px"><button class="btn" id="csv">⬇ ${t('exportCsv')}</button><button class="btn" id="tgr">✈ ${t('sendTg')}</button></div>
+    ${missed.length ? `<div class="banner">⚠️ ${t('missedDays')}: ${missed.map(d => d.slice(5)).join(', ')}</div>` : ''}
+    <div class="card"><h3>🏆 ${t('bestSellers')}</h3>${tbl([t('name'), t('qty'), t('revenue'), t('grossProfit')], best.slice(0, 15).map(([id, g]) => tr([esc(itemFull(itemById(+id))), g.qty, fmt(g.rev), fmt(g.gp)])))}</div>
+    <div class="card"><h3>🔻 ${t('needsRestock')}</h3>${tbl([t('name'), t('stock'), 'Sold', t('weeksLeft')], restockList.map(x => tr([esc(itemFull(x.i)), `<b class="bad">${x.i.stock}</b>`, x.sold, x.wk === Infinity ? '—' : x.wk.toFixed(1)])))}</div>
+    <div class="card"><h3>${t('byCategory')}</h3>${tbl([t('category'), t('qty'), t('revenue'), t('grossProfit')], Object.entries(byCat).sort((a, b) => b[1].rev - a[1].rev).map(([c, g]) => tr([esc(tCat(c)), g.qty, fmt(g.rev), fmt(g.gp)])))}</div>
+    <div class="card"><h3>🔨 ${t('byCarpenter')}</h3>${tbl([t('carpenter'), t('qty'), t('revenue'), t('grossProfit')], Object.entries(byCarp).sort((a, b) => b[1].rev - a[1].rev).map(([c, g]) => tr([esc(carpName(+c) || '—'), g.qty, fmt(g.rev), fmt(g.gp)])))}</div>
+    <div class="card"><h3>⚖️ ${t('sameItem')}</h3>${multi.length ? multi.map(g => `<p style="margin:10px 0 4px"><b>${esc(g[0].name.replace(/\s*\(.*\)$/, ''))}</b></p>` + tbl([t('carpenter'), 'Sold', t('sellPrice'), t('costPrice'), t('stock')], g.map(i => tr([esc(carpName(i.carpenter_id) || '—'), byItem[i.id] ? byItem[i.id].qty : 0, fmt(i.sell_price), fmt(i.cost_price), i.stock])))).join('') : '<p class="muted">—</p>'}</div>
+    <div class="card"><h3>${t('notSold')} (${notSold.length})</h3>${tbl([t('name'), t('stock')], notSold.map(i => tr([esc(itemFull(i)), i.stock])))}</div>
+    <div class="card"><h3>🆕 ${t('newItems')}</h3>${tbl([t('name'), t('date'), t('stock')], newItems.map(i => tr([esc(itemFull(i)), i.created_at.slice(0, 10), i.stock])))}</div>
+    <div class="card"><h3>👥 ${t('byStaff')}</h3>${tbl([t('name'), t('sales'), t('revenue'), t('late')], Object.entries(byStaff).map(([s, g]) => tr([esc(staffName(s)), g.sales.size, fmt(g.rev), g.late.size])))}</div>`;
+  $('#csv').onclick = () => {
+    const head = ['date', 'sale_id', 'staff', 'item', 'carpenter', 'category', 'qty', 'unit_price', 'list_price', 'unit_cost', 'line_total', 'entered_late', 'customer'];
+    const rows = lines.sort((a, b) => a.sale_date.localeCompare(b.sale_date)).map(l => [l.sale_date, l.sale_id, staffName(l.created_by), l.item_name, carpName(l.carpenter_id), l.category, l.qty, l.unit_price, l.list_price, l.unit_cost, l.line_total, l.entered_late, l.customer_name]);
+    download(`sales_${pp.from}_${pp.to}.csv`, '\ufeff' + [head, ...rows].map(r => r.map(csvCell).join(',')).join('\n'));
+  };
+  $('#tgr').onclick = guard(async () => { await rpc('fs_send_report', { p_from: pp.from, p_to: pp.to }); toast('✈ ✔', 'ok'); });
+}
+
+/* =================== STAFF =================== */
+async function tabStaff(el) {
+  await loadBase();
+  el.innerHTML = `<div class="card"><button class="btn brand" id="sadd">+ ${t('addStaff')}</button>
+    <p class="muted">Sales staff only see the Sales app: they record what they sold and can fill in missed days within the allowed limit. Blocked staff cannot log in to either app.</p></div>
+    <div class="card tablewrap"><table><tr><th>${t('name')}</th><th>${t('role')}</th><th></th></tr>
+    ${STAFF.map(s => `<tr><td><b>${esc(s.full_name || '')}</b><br><span class="muted">${esc(s.username)}</span>${s.active ? '' : `<span class="tag bad">${t('deactivate')}</span>`}</td>
+      <td>${s.role === 'admin' ? t('roleAdmin') : t('roleSales')}</td>
+      <td class="n">${s.id === ME.id ? '' : `<button class="btn sm" data-sp="${s.id}">${t('resetPw')}</button><br>
+        <button class="btn sm ${s.active ? 'bad' : ''}" data-sa="${s.id}" style="margin-top:4px">${s.active ? t('deactivate') : t('activate')}</button>`}</td></tr>`).join('')}</table></div>`;
+  $('#sadd').onclick = () => {
+    const m = openModal(`<h2>${t('addStaff')}</h2><label>${t('fullName')}</label><input id="s_n"><label>${t('username')}</label><input id="s_u" autocapitalize="none" placeholder="abebe">
+      <label>${t('password')} (6+)</label><input id="s_p" type="text"><label>${t('role')}</label><select id="s_r"><option value="sales">${t('roleSales')}</option><option value="admin">${t('roleAdmin')}</option></select>
+      <button class="primary" id="s_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+    $('#s_s', m).onclick = guard(async () => {
+      const u = $('#s_u', m).value.trim().toLowerCase().replace(/[^a-z0-9._-]/g, ''), p = $('#s_p', m).value;
+      if (!u || p.length < 6) throw new Error('Username and a 6+ character password are needed');
+      const tmp = supabase.createClient(CFG.SUPABASE_URL, CFG.SUPABASE_ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'fs_tmp_signup' } });
+      const { data, error } = await tmp.auth.signUp({ email: toEmail(u), password: p });
+      if (error) throw error;
+      if (!data.user || (data.user.identities && data.user.identities.length === 0)) throw new Error('That username is already taken');
+      await q(sb.from('fs_staff').insert({ id: data.user.id, username: u, full_name: $('#s_n', m).value.trim() || null, role: $('#s_r', m).value }));
+      if (!data.session) toast('Saved, but Supabase "Confirm email" is ON — turn it off so this person can log in.', 'err'); else toast('✔', 'ok');
+      m.remove(); renderTab();
+    });
+  };
+  $$('[data-sp]').forEach(b => b.onclick = guard(async () => { const p = prompt(t('resetPw') + ' (6+)'); if (!p) return; await rpc('fs_admin_set_password', { p_user: b.dataset.sp, p_password: p }); toast('✔', 'ok'); }));
+  $$('[data-sa]').forEach(b => b.onclick = guard(async () => { const s = STAFF.find(x => x.id === b.dataset.sa); await q(sb.from('fs_staff').update({ active: !s.active }).eq('id', s.id)); renderTab(); }));
+}
+
+/* =================== SETTINGS =================== */
+async function tabSet(el) {
+  const rows = await q(sb.from('fs_settings').select('*')); SETTINGS = {}; rows.forEach(r => SETTINGS[r.key] = r.value);
+  const chk = (k, l) => `<label style="display:flex;gap:8px;align-items:center;color:var(--ink);font-size:15px"><input type="checkbox" data-k="${k}" style="width:auto" ${SETTINGS[k] !== '0' ? 'checked' : ''}> ${t(l)}</label>`;
+  el.innerHTML = `
+    <div class="card"><h3>${t('storeName')}</h3><input data-k="store_name" value="${esc(SETTINGS.store_name || '')}">
+      <label>${t('backDays')}</label><input data-k="sales_back_days" type="number" min="0" max="7" value="${esc(SETTINGS.sales_back_days || '2')}"></div>
+    <div class="card"><h3>✈ Telegram</h3>
+      <p class="muted">Optional — leave empty until you create a bot. Steps: in Telegram open <b>@BotFather</b> → /newbot → copy the token here. Then send any message to your bot (or add it to a group with the owner and manager), press “${t('tgFind')}”, and save.</p>
+      <label>${t('tgToken')}</label><input data-k="telegram_bot_token" value="${esc(SETTINGS.telegram_bot_token || '')}" placeholder="123456789:AA…" autocomplete="off">
+      <label>${t('tgChat')}</label><input data-k="telegram_chat_id" value="${esc(SETTINGS.telegram_chat_id || '')}" placeholder="-1001234567890, 98765432">
+      <div style="margin-top:8px">${chk('tg_each_sale', 'tgEach')}${chk('tg_low_stock', 'tgLow')}${chk('tg_nightly', 'tgNightly')}${chk('tg_weekly', 'tgWeekly')}${chk('tg_monthly', 'tgMonthly')}</div>
+      <div class="row" style="margin-top:8px"><button class="btn" id="tgfind">🔎 ${t('tgFind')}</button><button class="btn" id="tgtest">${t('tgTest')}</button><button class="btn" id="tglast">${t('tgCheck')}</button><button class="btn" id="tgtoday">${t('sendTg')} (${t('today')})</button></div>
+      <div id="tgout" class="muted" style="margin-top:8px;word-break:break-all"></div></div>
+    <button class="primary" id="setsave" style="margin:0 0 12px">${t('save')}</button>
+    <div class="card"><h3>💾 ${t('backup')}</h3><p class="muted">Downloads every table as one file. Keep it somewhere safe (Google Drive, Telegram Saved Messages).</p><button class="btn" id="bk">⬇ ${t('backup')}</button></div>`;
+  $('#setsave').onclick = guard(async () => {
+    const up = $$('[data-k]').map(i => ({ key: i.dataset.k, value: i.type === 'checkbox' ? (i.checked ? '1' : '0') : i.value.trim() }));
+    await q(sb.from('fs_settings').upsert(up)); toast('✔', 'ok');
+  });
+  $('#tgtest').onclick = guard(async () => { await $('#setsave').onclick(); await rpc('fs_tg_test'); $('#tgout').textContent = 'Sent. Press “' + t('tgCheck') + '” in a few seconds.'; });
+  $('#tgtoday').onclick = guard(async () => { await rpc('fs_send_report', { p_from: addisToday(), p_to: addisToday() }); toast('✈ ✔', 'ok'); });
+  $('#tglast').onclick = guard(async () => { const r = await rpc('fs_tg_last'); $('#tgout').textContent = r ? (r.status_code === 200 ? '✅ OK (200)' : JSON.stringify(r)) : '—'; });
+  $('#tgfind').onclick = guard(async () => {
+    const tok = $('[data-k="telegram_bot_token"]').value.trim(); if (!tok) throw new Error(t('tgToken') + '?');
+    const r = await fetch(`https://api.telegram.org/bot${tok}/getUpdates`).then(x => x.json());
+    if (!r.ok) throw new Error(r.description || 'Telegram error');
+    const chats = {}; (r.result || []).forEach(u => { const c = (u.message || u.channel_post || u.my_chat_member || {}).chat; if (c) chats[c.id] = c.title || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.username; });
+    const ids = Object.keys(chats);
+    $('#tgout').innerHTML = ids.length ? ids.map(id => `<button class="btn sm" data-cid="${id}">${esc(chats[id])} (${id})</button>`).join(' ') : 'No messages yet — send “hi” to the bot (or in the group), then try again.';
+    $$('[data-cid]').forEach(b => b.onclick = () => { const inp = $('[data-k="telegram_chat_id"]'); const cur = inp.value.split(',').map(s => s.trim()).filter(Boolean); if (!cur.includes(b.dataset.cid)) cur.push(b.dataset.cid); inp.value = cur.join(', '); });
+  });
+  $('#bk').onclick = guard(async () => {
+    const tables = ['fs_staff', 'fs_carpenters', 'fs_items', 'fs_accounts', 'fs_sales', 'fs_sale_items', 'fs_payments', 'fs_stock_moves', 'fs_expenses', 'fs_transfers', 'fs_price_history'];
+    const out = { made: new Date().toISOString() };
+    for (const tb of tables) out[tb] = await fetchAll(() => sb.from(tb).select('*'));
+    download(`furniture-backup-${addisToday()}.json`, JSON.stringify(out), 'application/json');
+  });
+}
+
+start();
+</script>
+</body>
+</html>

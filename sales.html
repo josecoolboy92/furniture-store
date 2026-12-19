@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#8a4b1f">
+<title>Furniture Store — Sales</title>
+<link rel="manifest" href="manifest-sales.json">
+<link rel="icon" href="icons/sales-192.png">
+<link rel="stylesheet" href="common.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="config.js"></script>
+<script src="common.js"></script>
+</head>
+<body>
+<header class="top">
+  <h1 id="title">Sales<small id="sub"></small></h1>
+  <span id="net" class="tag"></span>
+  <button id="langBtn"></button>
+  <button id="outBtn" class="hidden"></button>
+</header>
+<main id="app"></main>
+
+<script>
+let ME = null, CATALOG = [], ACCOUNTS = [];
+const app = $('#app');
+$('#langBtn').textContent = t('lang'); $('#langBtn').onclick = toggleLang;
+$('#title').firstChild.textContent = LANG === 'am' ? 'ሽያጭ' : 'Sales';
+
+function netBadge() {
+  const on = navigator.onLine; const el = $('#net');
+  el.textContent = on ? t('online') : t('offline'); el.className = 'tag ' + (on ? 'ok' : 'bad');
+}
+addEventListener('online', async () => { netBadge(); const n = await flushQueue(); if (n) { toast(t('saved') + ' (' + n + ')', 'ok'); renderMine(); } renderQueue(); });
+addEventListener('offline', netBadge);
+netBadge();
+
+async function start() {
+  if (!CONFIGURED) { app.innerHTML = `<div class="banner bad">${t('notConfigured')}</div>`; return; }
+  try { ME = await getMe(); } catch (e) { ME = null; }
+  if (!ME) return loginScreen(app, LANG === 'am' ? 'ሽያጭ — ግባ' : 'Sales — log in', me => { ME = me; start(); });
+  $('#outBtn').classList.remove('hidden'); $('#outBtn').textContent = t('logout'); $('#outBtn').onclick = doLogout;
+  $('#sub').textContent = (ME.full_name || ME.username);
+  app.innerHTML = `<p class="muted">${t('loading')}</p>`;
+  try { [CATALOG, ACCOUNTS] = await Promise.all([loadCatalog(), loadAccounts()]); }
+  catch (e) { app.innerHTML = `<div class="banner bad">${esc(errMsg(e))}</div>`; return; }
+  try { const { data } = await sb.rpc('fs_back_days'); if (data != null) backDays = data; } catch {}
+  await flushQueue();
+  render();
+}
+
+let backDays = 2;
+function render() {
+  const today = addisToday();
+  const dates = []; for (let i = 0; i <= backDays; i++) dates.push(addDays(today, -i));
+  app.innerHTML = `
+    <div id="queue"></div>
+    <div class="banner">${niceDate(today)}<br><span class="muted">${t('fillMissed', { n: backDays })}</span></div>
+    <div id="form"></div>
+    <div class="card">
+      <div class="row" style="justify-content:space-between"><h3 style="margin:0">${t('mySales')}</h3>
+        <select id="mineDate" style="width:auto">${dates.map(d => `<option value="${d}">${dayLabel(d)}</option>`).join('')}</select></div>
+      <div id="mine" style="margin-top:10px"></div>
+    </div>`;
+  mountSaleForm($('#form'), {
+    role: ME.role, dates, catalog: CATALOG, accounts: ACCOUNTS,
+    onSaved: (res, p) => { $('#mineDate').value = p.sale_date; renderMine(); renderQueue(); }
+  });
+  $('#mineDate').onchange = renderMine;
+  renderQueue(); renderMine();
+}
+
+function renderQueue() {
+  const q = qGet(QKEY), f = qGet(QFAIL), el = $('#queue'); if (!el) return;
+  let h = '';
+  if (q.length) h += `<div class="banner">${t('waiting', { n: q.length })} <button class="btn sm" id="flush">${t('uploadNow')}</button></div>`;
+  if (f.length) h += `<div class="banner bad">${t('failedUploads')}<br>${f.map(x => `• ${esc(x.p.sale_date)}: ${esc(x.error)}`).join('<br>')}
+    <br><button class="btn sm" id="clearFail">OK</button></div>`;
+  el.innerHTML = h;
+  if ($('#flush')) $('#flush').onclick = async () => { const n = await flushQueue(); if (n) toast(t('saved') + ' (' + n + ')', 'ok'); renderQueue(); renderMine(); };
+  if ($('#clearFail')) $('#clearFail').onclick = () => { qSet(QFAIL, []); renderQueue(); };
+}
+
+async function renderMine() {
+  const d = $('#mineDate').value, el = $('#mine');
+  el.innerHTML = `<p class="muted">${t('loading')}</p>`;
+  const pending = qGet(QKEY).filter(p => p.sale_date === d);
+  let rows = [];
+  try {
+    const { data, error } = await sb.from('fs_sales')
+      .select('id,sale_date,total,customer_name,created_at,entered_late,status,fs_sale_items(qty,unit_price,item_id),fs_payments(amount,account_id,status)')
+      .eq('sale_date', d).eq('created_by', ME.id).order('created_at', { ascending: false });
+    if (error) throw error; rows = data;
+  } catch (e) { if (!pending.length) { el.innerHTML = `<p class="muted">${esc(errMsg(e))}</p>`; return; } }
+  const name = id => (CATALOG.find(i => i.id === id) || {}).name || ('#' + id);
+  const acc = id => (ACCOUNTS.find(a => a.id === id) || {}).name || ('#' + id);
+  const byAcc = {}; let tot = 0, paid = 0;
+  rows.filter(s => s.status === 'ok').forEach(s => {
+    tot += +s.total;
+    s.fs_payments.filter(p => p.status === 'ok').forEach(p => { byAcc[p.account_id] = (byAcc[p.account_id] || 0) + +p.amount; paid += +p.amount; });
+  });
+  if (!rows.length && !pending.length) { el.innerHTML = `<p class="muted">${t('noSales')}</p>`; return; }
+  el.innerHTML = `
+    <div class="kpis">
+      <div class="kpi"><span>${t('total')}</span><b>${money(tot)}</b></div>
+      <div class="kpi"><span>${t('paid')}</span><b>${money(paid)}</b></div>
+      <div class="kpi"><span>${t('balance')}</span><b>${money(tot - paid)}</b></div>
+    </div>
+    ${Object.keys(byAcc).length ? `<p class="muted">${t('byAccount')}:</p><table>${Object.entries(byAcc).map(([a, v]) => `<tr><td>${esc(acc(+a))}</td><td class="n">${fmt(v)}</td></tr>`).join('')}</table><br>` : ''}
+    ${pending.map(p => `<div class="list-sale"><span class="tag warn">${t('waiting', { n: 1 })}</span><br>${p.items.map(i => `${i.qty} × ${esc(name(i.item_id))}`).join(', ')}
+       <div class="right"><b>${fmt(p.items.reduce((s, i) => s + i.qty * i.unit_price, 0))}</b></div></div>`).join('')}
+    ${rows.map(s => {
+      const pd = s.fs_payments.filter(p => p.status === 'ok').reduce((a, p) => a + +p.amount, 0);
+      return `<div class="list-sale">
+        <div class="row" style="justify-content:space-between"><span class="muted">${new Date(s.created_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Addis_Ababa' })}
+          ${s.entered_late ? `<span class="tag warn">${t('late')}</span>` : ''}${s.status === 'void' ? `<span class="tag bad">${t('cancelled')}</span>` : ''}</span>
+          <b>${fmt(s.total)}</b></div>
+        <div>${s.fs_sale_items.map(i => `${i.qty} × ${esc(name(i.item_id))} @ ${fmt(i.unit_price)}`).join('<br>')}</div>
+        ${s.customer_name ? `<div class="muted">👤 ${esc(s.customer_name)}</div>` : ''}
+        ${s.total - pd > 0.001 && s.status === 'ok' ? `<div class="row" style="justify-content:space-between;margin-top:6px"><span class="warn">${t('balance')}: ${fmt(s.total - pd)}</span>
+           <button class="btn sm" data-collect="${s.id}" data-bal="${s.total - pd}">${t('collect')}</button></div>` : ''}
+      </div>`;
+    }).join('')}`;
+  $$('[data-collect]', el).forEach(b => b.onclick = () => collect(b.dataset.collect, +b.dataset.bal));
+}
+
+function collect(saleId, bal) {
+  const m = openModal(`<h2>${t('collect')}</h2><p>${t('balance')}: <b>${money(bal)}</b></p>
+    <label>${t('account')}</label><select id="ca">${ACCOUNTS.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
+    <label>${t('amount')}</label><input id="cm" type="number" inputmode="decimal" value="${bal}">
+    <button class="primary" id="cs">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+  $('#cs', m).onclick = async () => {
+    const { error } = await sb.rpc('fs_add_payment', { p_sale: saleId, p_account: +$('#ca', m).value, p_amount: num($('#cm', m).value), p_date: null });
+    if (error) return toast(errMsg(error), 'err');
+    m.remove(); toast(t('saved'), 'ok'); renderMine();
+  };
+}
+
+// refresh catalog every few minutes so prices and stock stay current
+setInterval(async () => {
+  if (ME && navigator.onLine && !document.querySelector('.cart .line') && !document.querySelector('.modal')) {
+    try { CATALOG = await loadCatalog(); const d = $('#mineDate') && $('#mineDate').value; render(); if (d) { $('#mineDate').value = d; renderMine(); } } catch {}
+  }
+}, 5 * 60 * 1000);
+start();
+</script>
+</body>
+</html>
