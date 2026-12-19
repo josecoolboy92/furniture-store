@@ -48,6 +48,15 @@ The database is set up inside your existing Supabase project **"Hotel apps"** (t
 4. **Staff** tab → add each salesperson (username + password, role *Sales*). Add a manager with role *Management* if needed.
 5. Give staff the link to **sales.html**. On Android: open in Chrome → ⋮ → *Add to Home screen*.
 
+## Opening setup (do this first)
+Management → **Opening setup**:
+- **Opening balances** — today's money in each Bekele CBE account, other bank, Telebirr and cash.
+- **Opening inventory** — for every item: carpenter, how many you have, what one was bought for, and the price (**fixed**, or a **range** from lowest to highest — sales staff can sell anywhere in the range). Save once.
+
+## Deliveries (stock coming in)
+Management → **Deliveries → New delivery**: add every item that came together, how many and what each was bought for, then the **transport** cost. Transport is shared onto the items (by value or by number of items), so each item's **full cost = bought for + its share of transport**. Later costs (e.g. loading) can be added from **Expenses** → Transport → *For delivery*.
+Each delivery shows **how many are left now**. Sales are taken from the oldest delivery first, so profit uses the true cost.
+
 ## 4. Daily use
 
 - **Sales staff** record every sale. A customer paying part now → enter what they paid; the rest shows as **Balance owed** (customer name or phone required). They press **Collect balance** when the customer pays the rest.
@@ -83,6 +92,7 @@ Once online, go to **pwabuilder.com**, paste the link to `sales.html` → *Packa
 
 | File | Purpose |
 |---|---|
+| `setup_part2.sql` | Deliveries, transport-in-cost and opening inventory (run after setup.sql) |
 | `setup.sql` | Creates the database, rules, reports and scheduled Telegram messages (safe to run again after updates) |
 | `config.js` | Your Supabase address and key — **the only file you edit** |
 | `sales.html`, `admin.html`, `index.html` | The apps |

@@ -29,7 +29,7 @@ const app = $('#app');
 const EXP_CATS = ['Transport', 'Salaries', 'Utilities', 'Rent', 'Carpenter payment', 'Miscellaneous'];
 const EXP_AM = { Transport: 'ትራንስፖርት', Salaries: 'ደመወዝ', Utilities: 'መብራት፣ ውሃ፣ ስልክ', Rent: 'ኪራይ', 'Carpenter payment': 'ለአናጺ ክፍያ', Miscellaneous: 'ልዩ ልዩ' };
 const tExp = c => LANG === 'am' && EXP_AM[c] ? EXP_AM[c] : c;
-const TABS = [['today', 'tabToday'], ['items', 'tabItems'], ['carp', 'tabCarp'], ['owed', 'tabOwed'], ['cash', 'tabCash'], ['exp', 'tabExp'], ['rep', 'tabRep'], ['staff', 'tabStaff'], ['set', 'tabSet']];
+const TABS = [['today', 'tabToday'], ['open', 'tabOpen'], ['items', 'tabItems'], ['deliv', 'tabDeliv'], ['carp', 'tabCarp'], ['owed', 'tabOwed'], ['cash', 'tabCash'], ['exp', 'tabExp'], ['rep', 'tabRep'], ['staff', 'tabStaff'], ['set', 'tabSet']];
 
 $('#langBtn').textContent = t('lang'); $('#langBtn').onclick = toggleLang;
 $('#title').firstChild.textContent = LANG === 'am' ? 'አስተዳደር' : 'Management';
@@ -126,7 +126,7 @@ function firstSetup() {
 
 function renderTab() {
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
-  const f = { today: tabToday, items: tabItems, carp: tabCarp, owed: tabOwed, cash: tabCash, exp: tabExp, rep: tabRep, staff: tabStaff, set: tabSet }[TAB] || tabToday;
+  const f = { today: tabToday, open: tabOpen, deliv: tabDeliv, items: tabItems, carp: tabCarp, owed: tabOwed, cash: tabCash, exp: tabExp, rep: tabRep, staff: tabStaff, set: tabSet }[TAB] || tabToday;
   app.innerHTML = `<p class="muted">${t('loading')}</p>`;
   guard(f)(app);
 }
@@ -218,17 +218,17 @@ async function tabItems(el) {
   const draw = () => {
     const qq = st.q.toLowerCase();
     const list = ITEMS.filter(i => (st.hidden || i.active) && (!st.cat || i.category === st.cat) && (!qq || itemFull(i).toLowerCase().includes(qq)));
-    $('#ilist').innerHTML = `<table><tr><th>${t('name')}</th><th class="n">${t('sellPrice')}</th><th class="n">${t('costPrice')}</th><th class="n">${t('stock')}</th><th></th></tr>
+    $('#ilist').innerHTML = `<table><tr><th>${t('name')}</th><th class="n">${t('price')}</th><th class="n">${t('boughtFor')}</th><th class="n">${t('stock')}</th><th></th></tr>
       ${list.map(i => `<tr>
         <td><b>${esc(i.name)}</b>${i.carpenter_id ? `<br><span class="tag">🔨 ${esc(carpName(i.carpenter_id))}</span>` : ''}${!i.active ? `<span class="tag bad">${t('inactive')}</span>` : ''}${+i.sell_price === 0 ? `<span class="tag warn">no price</span>` : ''}
           <br><span class="muted">${esc(tCat(i.category))}${i.size ? ' · ' + esc(i.size) : ''}${i.material ? ' · ' + esc(i.material) : ''}${i.variant ? ' · ' + esc(i.variant) : ''}</span></td>
-        <td class="n">${fmt(i.sell_price)}${i.min_price != null ? `<br><span class="muted">min ${fmt(i.min_price)}</span>` : ''}</td>
+        <td class="n">${priceText(i)}</td>
         <td class="n">${fmt(i.cost_price)}</td>
         <td class="n"><b class="${i.stock <= i.reorder_level ? 'bad' : ''}">${i.stock}</b></td>
         <td class="n"><button class="btn sm" data-ie="${i.id}">${t('edit')}</button><br><button class="btn sm" data-ir="${i.id}" style="margin-top:4px">${t('restock')}</button><br><button class="btn sm" data-ia="${i.id}" style="margin-top:4px">${t('adjust')}</button></td>
       </tr>`).join('')}</table>${list.length ? '' : `<p class="muted">${t('noItems')}</p>`}`;
     $$('[data-ie]').forEach(b => b.onclick = () => itemForm(ITEMS.find(i => i.id == b.dataset.ie)));
-    $$('[data-ir]').forEach(b => b.onclick = () => restockForm(ITEMS.find(i => i.id == b.dataset.ir)));
+    $$('[data-ir]').forEach(b => b.onclick = () => deliveryForm([ITEMS.find(i => i.id == b.dataset.ir)]));
     $$('[data-ia]').forEach(b => b.onclick = () => adjustForm(ITEMS.find(i => i.id == b.dataset.ia)));
   };
   $('#iq').oninput = e => { st.q = e.target.value; draw(); };
@@ -251,11 +251,8 @@ function itemForm(it) {
     </div>
     <datalist id="mats"><option>MDF</option><option>Chipwood</option><option>Banded edge</option><option>Painted</option><option>Solid wood</option></datalist>
     <label>${t('name')}</label><input id="f_name" value="${esc(it.name || '')}" placeholder="Bed 1.50m MDF">
-    <div class="grid3">
-      <div><label>${t('costPrice')}</label><input id="f_cost" type="number" inputmode="decimal" value="${it.cost_price}"></div>
-      <div><label>${t('sellPrice')}</label><input id="f_sell" type="number" inputmode="decimal" value="${it.sell_price}"></div>
-      <div><label>${t('minPrice')}</label><input id="f_min" type="number" inputmode="decimal" value="${it.min_price ?? ''}" placeholder="= ${t('sellPrice')}"></div>
-    </div>
+    <label>${t('boughtFor')} (${t('eachW')})</label><input id="f_cost" type="number" inputmode="decimal" value="${it.cost_price}">
+    ${priceInputs(it, 'f')}
     ${isNew ? `<label>${t('openingStock')}</label><input id="f_stock" type="number" value="0">` : `<label><input type="checkbox" id="f_act" style="width:auto" ${it.active ? 'checked' : ''}> ${t('active')}</label>`}
     <p class="muted" id="f_dup"></p>
     <button class="primary" id="f_save">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>
@@ -276,16 +273,17 @@ function itemForm(it) {
     }
     dupCheck();
   });
+  bindPrice(m, 'f');
   if (isNew) autoName();
   $('#f_save', m).onclick = guard(async () => {
     const row = {
       category: $('#f_cat', m).value, carpenter_id: +$('#f_carp', m).value || null,
       size: $('#f_size', m).value.trim() || null, material: $('#f_mat', m).value.trim() || null, variant: $('#f_var', m).value.trim() || null,
       reorder_level: parseInt($('#f_re', m).value) || 0, name: $('#f_name', m).value.trim(),
-      cost_price: num($('#f_cost', m).value), sell_price: num($('#f_sell', m).value), min_price: $('#f_min', m).value === '' ? null : num($('#f_min', m).value)
+      cost_price: num($('#f_cost', m).value), ...readPrice(m, 'f')
     };
     if (!row.name) throw new Error(t('name') + '?');
-    if (row.min_price != null && row.min_price > row.sell_price) throw new Error(t('minPrice') + ' > ' + t('sellPrice'));
+    if (row.min_price != null && row.min_price > row.sell_price) throw new Error(t('priceFrom') + ' > ' + t('priceTo'));
     if (isNew) {
       const ins = await q(sb.from('fs_items').insert(row).select().single());
       const s = parseInt($('#f_stock', m).value) || 0;
@@ -301,22 +299,164 @@ function itemForm(it) {
     $('#f_h', m).innerHTML = h.length ? `<table><tr><th>${t('date')}</th><th class="n">${t('sellPrice')}</th><th class="n">${t('minPrice')}</th><th>${t('by')}</th></tr>${h.map(x => `<tr><td>${x.changed_at.slice(0, 10)}</td><td class="n">${fmt(x.old_price)} → ${fmt(x.new_price)}</td><td class="n">${x.old_min == null ? '—' : fmt(x.old_min)} → ${x.new_min == null ? '—' : fmt(x.new_min)}</td><td>${esc(staffName(x.changed_by))}</td></tr>`).join('')}</table>` : '<p class="muted">—</p>';
   });
 }
-function restockForm(it) {
-  const m = openModal(`<h2>${t('restock')}</h2><p><b>${esc(itemFull(it))}</b> · ${t('stock')}: ${it.stock}</p>
-    <div class="grid2"><div><label>${t('qtyAdded')}</label><input id="r_q" type="number" value="1"></div>
-    <div><label>${t('unitCost')}</label><input id="r_c" type="number" inputmode="decimal" value="${it.cost_price}"></div></div>
-    <label>${t('paidFrom')}</label><select id="r_a">${accOptions(null, `<option value="">${t('notPaidYet')}</option>`)}</select>
-    <label>${t('date')}</label><input id="r_d" type="date" max="${addisToday()}" value="${addisToday()}">
-    <label>${t('note')}</label><input id="r_n">
-    <p class="muted" id="r_t"></p>
-    <button class="primary" id="r_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
-  const tot = () => $('#r_t', m).textContent = t('total') + ': ' + money(num($('#r_q', m).value) * num($('#r_c', m).value));
-  $('#r_q', m).oninput = tot; $('#r_c', m).oninput = tot; tot();
-  $('#r_s', m).onclick = guard(async () => {
-    await rpc('fs_restock', { p_item: it.id, p_qty: parseInt($('#r_q', m).value), p_unit_cost: num($('#r_c', m).value), p_account: +$('#r_a', m).value || null, p_note: $('#r_n', m).value, p_date: $('#r_d', m).value });
+/* ---------- price: fixed or range ---------- */
+function priceInputs(it, k) {
+  const sell = +it.sell_price || 0, lo = it.min_price == null ? sell : +it.min_price, range = lo < sell;
+  return `<div class="grid2">
+    <div><label>${t('price')}</label><select id="${k}_pt"><option value="fixed" ${range ? '' : 'selected'}>${t('fixedPrice')}</option><option value="range" ${range ? 'selected' : ''}>${t('priceRange')}</option></select></div>
+    <div><label class="${k}_lfrom">${range ? t('priceFrom') : t('price')}</label><input id="${k}_pf" type="number" inputmode="decimal" value="${range ? lo : (sell || '')}"></div>
+    <div class="${k}_tow ${range ? '' : 'hidden'}"><label>${t('priceTo')}</label><input id="${k}_pto" type="number" inputmode="decimal" value="${range ? sell : ''}"></div></div>`;
+}
+function bindPrice(root, k) {
+  const sel = $(`#${k}_pt`, root); if (!sel) return;
+  sel.onchange = () => { const r = sel.value === 'range'; $(`.${k}_tow`, root).classList.toggle('hidden', !r); $(`.${k}_lfrom`, root).textContent = r ? t('priceFrom') : t('price'); };
+}
+function readPrice(root, k) {
+  const r = $(`#${k}_pt`, root).value === 'range', a = num($(`#${k}_pf`, root).value), b = num(($(`#${k}_pto`, root) || {}).value);
+  if (!r) return { sell_price: a, min_price: null };
+  return { sell_price: Math.max(a, b), min_price: Math.min(a, b) };
+}
+
+/* =================== DELIVERIES (items brought together) =================== */
+function deliveryForm(pre = []) {
+  const td = addisToday(), cashId = (ACCS.find(a => a.kind === 'cash') || {}).id;
+  const R = pre.length ? pre.map(i => ({ item_id: i.id, qty: 1, unit_price: +i.cost_price || '' })) : [{ item_id: '', qty: 1, unit_price: '' }];
+  const itemOpts = sel => `<option value="">—</option>` + ITEMS.filter(i => i.active).map(i => `<option value="${i.id}" ${i.id == sel ? 'selected' : ''}>${esc(itemFull(i))}</option>`).join('');
+  const m = openModal(`<h2>📦 ${t('newDelivery')}</h2>
+    <div class="grid2"><div><label>${t('date')}</label><input type="date" id="d_d" max="${td}" value="${td}"></div>
+      <div><label>${t('note')}</label><input id="d_n" placeholder="e.g. Truck from Kebede"></div></div>
+    <h3 style="margin-top:12px">${t('broughtTogether')}</h3><div id="d_rows"></div>
+    <button class="ghost" id="d_add">+ ${t('addRow')}</button>
+    <label>${t('paidItems')}</label><select id="d_a">${accOptions(null, `<option value="">${t('notPaidYet')}</option>`)}</select>
+    <h3 style="margin-top:12px">🚚 ${t('transportW')}</h3>
+    <div class="grid2"><div><label>${t('amount')}</label><input id="d_t" type="number" inputmode="decimal" placeholder="0"></div>
+      <div><label>${t('paidFrom')}</label><select id="d_ta">${accOptions(cashId)}</select></div></div>
+    <label>${t('splitBy')}</label><select id="d_m"><option value="value">${t('byValue')}</option><option value="qty">${t('byQty')}</option></select>
+    <div class="summary" id="d_sum"></div>
+    <button class="primary" id="d_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
+  const calc = () => {
+    const tr = num($('#d_t', m).value), meth = $('#d_m', m).value;
+    const ok = R.filter(r => r.item_id && +r.qty > 0);
+    const val = ok.reduce((a, r) => a + r.qty * num(r.unit_price), 0), q = ok.reduce((a, r) => a + +r.qty, 0);
+    R.forEach((r, ix) => {
+      const ex = !r.item_id ? 0 : meth === 'value' && val > 0 ? tr * num(r.unit_price) / val : q > 0 ? tr / q : 0;
+      const el = $(`[data-prev="${ix}"]`, m); if (el) el.textContent = r.item_id ? `${t('costEach')}: ${fmt(num(r.unit_price) + ex)}` : '';
+    });
+    $('#d_sum', m).innerHTML = `<div><span>${t('itemsCost')}</span><span>${money(val)}</span></div><div><span>${t('transportW')}</span><span>${money(tr)}</span></div>
+      <div><span>${t('grandTotal')}</span><span class="big">${money(val + tr)}</span></div>`;
+  };
+  const draw = () => {
+    $('#d_rows', m).innerHTML = R.map((r, ix) => `<div class="line">
+      <div class="row"><select data-ri="${ix}" style="flex:1">${itemOpts(r.item_id)}</select><button class="btn sm bad" data-rr="${ix}">✕</button></div>
+      <div class="grid2" style="margin-top:6px"><div><label>${t('howMany')}</label><input type="number" data-rq="${ix}" value="${r.qty}"></div>
+      <div><label>${t('boughtFor')} (${t('eachW')})</label><input type="number" inputmode="decimal" data-rp="${ix}" value="${r.unit_price}"></div></div>
+      <div class="muted" data-prev="${ix}"></div></div>`).join('');
+    calc();
+  };
+  m.addEventListener('input', e => {
+    const d = e.target.dataset;
+    if (d.rq !== undefined) R[d.rq].qty = parseInt(e.target.value) || 0;
+    if (d.rp !== undefined) R[d.rp].unit_price = e.target.value;
+    calc();
+  });
+  m.addEventListener('change', e => {
+    const d = e.target.dataset;
+    if (d.ri !== undefined) { R[d.ri].item_id = +e.target.value || ''; const it = ITEMS.find(i => i.id == R[d.ri].item_id); if (it && !R[d.ri].unit_price) R[d.ri].unit_price = +it.cost_price || ''; draw(); }
+    if (e.target.id === 'd_m') calc();
+  });
+  m.addEventListener('click', e => { const b = e.target.closest('[data-rr]'); if (b) { R.splice(+b.dataset.rr, 1); if (!R.length) R.push({ item_id: '', qty: 1, unit_price: '' }); draw(); } });
+  $('#d_add', m).onclick = () => { R.push({ item_id: '', qty: 1, unit_price: '' }); draw(); };
+  $('#d_s', m).onclick = guard(async () => {
+    const items = R.filter(r => r.item_id && +r.qty > 0).map(r => ({ item_id: +r.item_id, qty: +r.qty, unit_price: num(r.unit_price) }));
+    if (!items.length) throw new Error(t('addRow'));
+    const tr = num($('#d_t', m).value);
+    await rpc('fs_receive', { p: { kind: 'purchase', batch_date: $('#d_d', m).value, note: $('#d_n', m).value.trim(), paid_account_id: +$('#d_a', m).value || null,
+      alloc_method: $('#d_m', m).value, items, transport: tr > 0 ? [{ amount: tr, account_id: +$('#d_ta', m).value }] : [] } });
     m.remove(); toast('✔', 'ok'); await loadBase(); renderTab();
   });
+  draw();
 }
+
+async function tabDeliv(el) {
+  await loadBase();
+  const st = STATE.deliv || (STATE.deliv = { preset: 'month' });
+  const pp = periodPicker(st, renderTab);
+  const rows = await fetchAll(() => sb.from('fs_batches').select('*,fs_batch_items(*),fs_expenses(amount,account_id,category,note)').gte('batch_date', pp.from).lte('batch_date', pp.to).order('batch_date', { ascending: false }).order('id', { ascending: false }));
+  const tot = rows.reduce((a, b) => a + b.fs_batch_items.reduce((x, i) => x + i.qty * i.unit_price, 0), 0);
+  const trs = rows.reduce((a, b) => a + b.fs_expenses.reduce((x, e) => x + +e.amount, 0), 0);
+  el.innerHTML = `<button class="primary" id="dnew" style="margin:0 0 12px">+ 📦 ${t('newDelivery')}</button>${pp.html}
+    <div class="kpis"><div class="kpi"><span>${t('deliveries')}</span><b>${rows.length}</b></div><div class="kpi"><span>${t('itemsCost')}</span><b>${fmt(tot)}</b></div>
+      <div class="kpi"><span>${t('transportW')}</span><b>${fmt(trs)}</b></div><div class="kpi"><span>${t('grandTotal')}</span><b>${fmt(tot + trs)}</b></div></div>
+    ${rows.map(b => {
+      const tr = b.fs_expenses.reduce((x, e) => x + +e.amount, 0), val = b.fs_batch_items.reduce((x, i) => x + i.qty * i.unit_price, 0);
+      const untouched = b.fs_batch_items.every(i => i.qty_left === i.qty);
+      const kind = b.kind === 'opening' ? `<span class="tag">${t('opening2')}</span>` : b.kind === 'adjust' ? `<span class="tag warn">${t('adjustW')}</span>` : '';
+      return `<div class="card"><div class="row" style="justify-content:space-between"><b>#${b.id} · ${b.batch_date}</b>${kind}</div>
+        <div class="muted">${ethDate(b.batch_date)}${b.note ? ' · ' + esc(b.note) : ''}</div>
+        <div class="tablewrap"><table><tr><th>${t('name')}</th><th class="n">${t('bought')}</th><th class="n">${t('leftNow')}</th><th class="n">${t('price')}</th><th class="n">+🚚</th><th class="n">${t('fullCost')}</th></tr>
+        ${b.fs_batch_items.map(i => `<tr><td>${esc(itemFull(itemById(i.item_id)))}</td><td class="n">${i.qty}</td><td class="n"><b class="${i.qty_left ? '' : 'muted'}">${i.qty_left}</b></td>
+          <td class="n">${fmt(i.unit_price)}</td><td class="n">${fmt(i.extra_unit)}</td><td class="n"><b>${fmt(+i.unit_price + +i.extra_unit)}</b></td></tr>`).join('')}</table></div>
+        <div class="muted" style="margin-top:6px">${t('itemsCost')}: ${fmt(val)}${tr ? ` · 🚚 ${t('transportW')}: ${fmt(tr)} (${esc(accName(b.fs_expenses[0].account_id))})` : ''} · ${b.kind === 'purchase' ? (b.paid_account_id ? t('paidFrom') + ': ' + esc(accName(b.paid_account_id)) : `<span class="warn">${t('notPaidYet')}</span>`) : ''}</div>
+        ${untouched ? `<div class="right"><button class="btn sm bad" data-bdel="${b.id}">${t('deleteDelivery')}</button></div>` : ''}</div>`;
+    }).join('') || `<div class="card muted">—</div>`}`;
+  $('#dnew').onclick = () => deliveryForm();
+  $$('[data-bdel]').forEach(x => x.onclick = guard(async () => { if (!confirm(t('confirmDelete'))) return; await rpc('fs_delete_batch', { p_batch: +x.dataset.bdel }); await loadBase(); renderTab(); }));
+}
+
+/* =================== OPENING SETUP =================== */
+async function tabOpen(el) {
+  await loadBase();
+  const td = addisToday();
+  el.innerHTML = `
+    <div class="card"><h3>🏦 ${t('openingBal')}</h3>
+      ${ACCS.filter(a => a.active).map(a => `<div class="grid2" style="align-items:end"><div style="padding-bottom:12px">${esc(a.name)}</div>
+        <div><input type="number" inputmode="decimal" data-ob="${a.id}" value="${+a.opening_balance || ''}" placeholder="0"></div></div>`).join('')}
+      <button class="btn brand" id="obsave" style="margin-top:8px">${t('save')}</button></div>
+    <div class="card"><h3>📋 ${t('openingInv')}</h3><p class="muted">${t('openingHelp')}</p>
+      <label>${t('date')}</label><input type="date" id="oi_d" max="${td}" value="${td}">
+      <div id="oi_list"></div>
+      <button class="primary" id="oisave">${t('save')}</button>
+      <p class="muted">+ ${t('addItem')}: ${t('tabItems')} → ${t('addItem')}</p></div>`;
+  $('#oi_list').innerHTML = ITEMS.filter(i => i.active).map(i => `<div class="line" data-oi="${i.id}">
+      <div class="row" style="justify-content:space-between"><b>${esc(i.name)}</b><span class="muted">${t('stock')}: ${i.stock}</span></div>
+      <div class="grid2"><div><label>${t('carpenter')}</label><select class="oc">${carpOptions(i.carpenter_id)}</select></div>
+        <div><label>${t('howMany')}</label><input class="oq" type="number" inputmode="numeric" placeholder="0"></div></div>
+      <label>${t('boughtFor')} (${t('eachW')})</label><input class="ocost" type="number" inputmode="decimal" value="${+i.cost_price || ''}">
+      ${priceInputs(i, 'p' + i.id)}</div>`).join('');
+  ITEMS.filter(i => i.active).forEach(i => bindPrice(el, 'p' + i.id));
+  $$('.oc', el).forEach(s => s.onchange = guard(async () => {
+    if (s.value !== 'new') return;
+    const n = prompt(t('addCarp') + ' — ' + t('name')); if (!n) { s.value = ''; return; }
+    const c = await q(sb.from('fs_carpenters').insert({ name: n.trim() }).select().single()); CARPS.push(c);
+    $$('.oc', el).forEach(x => { const v = x === s ? c.id : +x.value || null; x.innerHTML = carpOptions(v); });
+  }));
+  $('#obsave').onclick = guard(async () => {
+    for (const inp of $$('[data-ob]', el)) {
+      const a = ACCS.find(x => x.id == inp.dataset.ob), v = num(inp.value);
+      if (v !== +a.opening_balance) await q(sb.from('fs_accounts').update({ opening_balance: v }).eq('id', a.id));
+    }
+    toast('✔', 'ok'); await loadBase();
+  });
+  $('#oisave').onclick = guard(async () => {
+    const items = [];
+    for (const row of $$('[data-oi]', el)) {
+      const id = +row.dataset.oi, it = ITEMS.find(x => x.id === id), k = 'p' + id;
+      const carp = +$('.oc', row).value || null;
+      const cost = num($('.ocost', row).value), qty = parseInt($('.oq', row).value) || 0, pr = readPrice(row, k);
+      if (pr.min_price != null && pr.min_price > pr.sell_price) throw new Error(it.name + ': ' + t('priceFrom') + ' > ' + t('priceTo'));
+      const upd = {};
+      if (carp !== (it.carpenter_id || null)) upd.carpenter_id = carp;
+      if (cost !== +it.cost_price && qty === 0) upd.cost_price = cost;
+      if (Object.keys(upd).length) await q(sb.from('fs_items').update(upd).eq('id', id));
+      const priceChanged = pr.sell_price !== +it.sell_price || (pr.min_price ?? null) !== (it.min_price == null ? null : +it.min_price);
+      if (qty > 0 || priceChanged) items.push({ item_id: id, qty, unit_price: cost, sell_price: pr.sell_price, min_price: pr.min_price ?? '' });
+    }
+    if (items.some(x => x.qty > 0) && !confirm(t('openingHelp'))) return;
+    if (items.length) await rpc('fs_receive', { p: { kind: 'opening', batch_date: $('#oi_d').value, note: t('opening2'), items } });
+    toast('✔', 'ok'); await loadBase(); renderTab();
+  });
+}
+
 function adjustForm(it) {
   const m = openModal(`<h2>${t('adjust')}</h2><p><b>${esc(itemFull(it))}</b> · ${t('stock')}: ${it.stock}</p>
     <label>${t('newCount')}</label><input id="a_q" type="number" value="${it.stock}">
@@ -442,16 +582,22 @@ async function tabCash(el) {
 function expenseForm(pre = {}) {
   const m = openModal(`<h2>${t('addExpense')}</h2>
     <label>${t('expenseCat')}</label><select id="e_c">${EXP_CATS.map(c => `<option value="${c}" ${pre.category === c ? 'selected' : ''}>${esc(tExp(c))}</option>`).join('')}</select>
+    <div id="e_bw"><label>${t('forDelivery')}</label><select id="e_b"><option value="">—</option></select></div>
     <div id="e_cw"><label>${t('carpenter')}</label><select id="e_cp">${CARPS.map(c => `<option value="${c.id}" ${c.id === pre.carpenter_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></div>
     <div class="grid2"><div><label>${t('amount')}</label><input id="e_a" type="number" inputmode="decimal" value="${pre.amount ?? ''}"></div>
     <div><label>${t('date')}</label><input id="e_d" type="date" max="${addisToday()}" value="${addisToday()}"></div></div>
     <label>${t('paidFrom')}</label><select id="e_ac">${accOptions((ACCS.find(a => a.kind === 'cash') || {}).id)}</select>
     <label>${t('note')}</label><input id="e_n" placeholder="e.g. delivery to Bole, Abebe's salary for Tahsas">
     <button class="primary" id="e_s">${t('save')}</button><button class="btn" data-close style="width:100%;margin-top:8px">${t('cancel')}</button>`);
-  const sh = () => $('#e_cw', m).classList.toggle('hidden', $('#e_c', m).value !== 'Carpenter payment'); sh(); $('#e_c', m).onchange = sh;
+  const sh = () => { const c = $('#e_c', m).value; $('#e_cw', m).classList.toggle('hidden', c !== 'Carpenter payment'); $('#e_bw', m).classList.toggle('hidden', !['Transport', 'Miscellaneous'].includes(c)); };
+  sh(); $('#e_c', m).onchange = sh;
+  sb.from('fs_batches').select('id,batch_date,note,kind').eq('kind', 'purchase').order('batch_date', { ascending: false }).limit(40).then(({ data }) => {
+    if (data) $('#e_b', m).innerHTML += data.map(b => `<option value="${b.id}" ${b.id === pre.batch_id ? 'selected' : ''}>#${b.id} · ${b.batch_date}${b.note ? ' · ' + esc(b.note) : ''}</option>`).join('');
+  });
   $('#e_s', m).onclick = guard(async () => {
     const cat = $('#e_c', m).value;
-    const row = { category: cat, amount: num($('#e_a', m).value), exp_date: $('#e_d', m).value, account_id: +$('#e_ac', m).value, note: $('#e_n', m).value.trim() || null, carpenter_id: cat === 'Carpenter payment' ? (+$('#e_cp', m).value || null) : null };
+    const row = { category: cat, amount: num($('#e_a', m).value), exp_date: $('#e_d', m).value, account_id: +$('#e_ac', m).value, note: $('#e_n', m).value.trim() || null, carpenter_id: cat === 'Carpenter payment' ? (+$('#e_cp', m).value || null) : null,
+      batch_id: ['Transport', 'Miscellaneous'].includes(cat) ? (+$('#e_b', m).value || null) : null };
     if (row.amount <= 0) throw new Error(t('amount') + '?');
     await q(sb.from('fs_expenses').insert(row)); m.remove(); toast('✔', 'ok'); renderTab();
   });
@@ -464,7 +610,7 @@ async function tabExp(el) {
   el.innerHTML = `<button class="primary" id="eadd" style="margin:0 0 12px">+ ${t('addExpense')}</button>${pp.html}
     <div class="kpis">${Object.entries(byCat).map(([c, v]) => `<div class="kpi"><span>${esc(tExp(c))}</span><b>${fmt(v)}</b></div>`).join('')}<div class="kpi"><span>${t('total')}</span><b>${fmt(rows.reduce((a, r) => a + +r.amount, 0))}</b></div></div>
     <div class="card tablewrap"><table><tr><th>${t('date')}</th><th>${t('expenseCat')}</th><th class="n">${t('amount')}</th><th></th></tr>
-    ${rows.map(r => `<tr><td>${r.exp_date}</td><td>${esc(tExp(r.category))}${r.carpenter_id ? ' · ' + esc(carpName(r.carpenter_id)) : ''}<br><span class="muted">${esc(accName(r.account_id))}${r.note ? ' · ' + esc(r.note) : ''}</span></td>
+    ${rows.map(r => `<tr><td>${r.exp_date}</td><td>${esc(tExp(r.category))}${r.carpenter_id ? ' · ' + esc(carpName(r.carpenter_id)) : ''}${r.batch_id ? ' · 📦 #' + r.batch_id : ''}<br><span class="muted">${esc(accName(r.account_id))}${r.note ? ' · ' + esc(r.note) : ''}</span></td>
       <td class="n">${fmt(r.amount)}</td><td class="n"><button class="btn sm bad" data-ed="${r.id}">✕</button></td></tr>`).join('') || '<tr><td colspan=4 class="muted">—</td></tr>'}</table></div>`;
   $('#eadd').onclick = () => expenseForm();
   $$('[data-ed]').forEach(b => b.onclick = guard(async () => { if (!confirm(t('confirmDelete'))) return; await q(sb.from('fs_expenses').delete().eq('id', b.dataset.ed)); renderTab(); }));

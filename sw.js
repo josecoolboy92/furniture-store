@@ -1,5 +1,5 @@
 // Keeps the app opening without internet. Always tries the network first, so updates show at once.
-const CACHE = 'fs-v1';
+const CACHE = 'fs-v2';
 const FILES = ['./', 'index.html', 'sales.html', 'admin.html', 'common.js', 'common.css', 'config.js',
   'manifest-sales.json', 'manifest-admin.json', 'icons/sales-192.png', 'icons/admin-192.png',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2'];

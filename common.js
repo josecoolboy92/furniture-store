@@ -47,7 +47,14 @@ const T = {
     createOwner:'Create owner account', fullName:'Full name', owed:'Owed to carpenter', payCarp:'Pay carpenter', addCarp:'Add carpenter',
     notPaidYet:'Not paid yet (owe the carpenter)', paidFrom:'Paid from', qtyAdded:'Quantity added', unitCost:'Cost each',
     newCount:'Counted stock', priceHistory:'Price changes', deleted:'Deleted', confirmDelete:'Delete this?', items:'items', sales:'sales',
-    weeksLeft:'weeks of stock left'
+    weeksLeft:'weeks of stock left',
+    tabOpen:'Opening setup', tabDeliv:'Deliveries', newDelivery:'New delivery', boughtFor:'Bought for', transportW:'Transport',
+    leftNow:'Left now', bought:'Bought', broughtTogether:'Items brought together', fixedPrice:'Fixed price', priceRange:'Price range',
+    priceFrom:'From (lowest)', priceTo:'To (highest)', splitBy:'Share transport by', byValue:'item value', byQty:'number of items',
+    costEach:'Cost each (with transport)', forDelivery:'For delivery (adds to the items’ cost)', openingInv:'Opening inventory',
+    openingBal:'Opening balances', installApp:'Install app', addRow:'Add another item', deleteDelivery:'Delete delivery',
+    itemsCost:'Items', grandTotal:'Total cost', howMany:'How many', eachW:'each', openingHelp:'Fill in what the store has today. Leave “How many” empty for items you don’t have. Saving adds these to stock — do it once; later stock comes in through Deliveries.',
+    opening2:'Opening stock', adjustW:'Stock count', paidItems:'Items paid from', deliveries:'deliveries', fullCost:'Full cost'
   },
   am: {
     birr:'ብር', login:'ግባ', logout:'ውጣ', username:'የተጠቃሚ ስም', password:'የይለፍ ቃል', loading:'በመጫን ላይ…',
@@ -89,7 +96,14 @@ const T = {
     createOwner:'የባለቤት መለያ ፍጠር', fullName:'ሙሉ ስም', owed:'ለአናጺ ያለ ዕዳ', payCarp:'ለአናጺ ክፈል', addCarp:'አናጺ ጨምር',
     notPaidYet:'ገና አልተከፈለም (ዕዳ)', paidFrom:'የተከፈለበት', qtyAdded:'የተጨመረው ብዛት', unitCost:'የአንዱ ዋጋ',
     newCount:'የተቆጠረ ክምችት', priceHistory:'የዋጋ ለውጦች', deleted:'ተሰርዟል', confirmDelete:'ይሰረዝ?', items:'ዕቃዎች', sales:'ሽያጮች',
-    weeksLeft:'ሳምንት የሚበቃ ክምችት'
+    weeksLeft:'ሳምንት የሚበቃ ክምችት',
+    tabOpen:'የመነሻ ዝግጅት', tabDeliv:'ገቢ ዕቃዎች', newDelivery:'አዲስ ገቢ ዕቃ', boughtFor:'የተገዛበት', transportW:'ትራንስፖርት',
+    leftNow:'አሁን የቀረ', bought:'የተገዛ', broughtTogether:'አብረው የመጡ ዕቃዎች', fixedPrice:'ቋሚ ዋጋ', priceRange:'የዋጋ ክልል',
+    priceFrom:'ከ (ዝቅተኛ)', priceTo:'እስከ (ከፍተኛ)', splitBy:'ትራንስፖርቱን አከፋፍል በ', byValue:'በዕቃ ዋጋ', byQty:'በዕቃ ብዛት',
+    costEach:'የአንዱ ሙሉ ወጪ (ከትራንስፖርት ጋር)', forDelivery:'ለየትኛው ገቢ ዕቃ (በዕቃው ወጪ ላይ ይደመራል)', openingInv:'የመነሻ ክምችት',
+    openingBal:'የመነሻ የሂሳብ ቀሪ', installApp:'መተግበሪያውን ጫን', addRow:'ሌላ ዕቃ ጨምር', deleteDelivery:'ገቢውን ሰርዝ',
+    itemsCost:'ዕቃዎች', grandTotal:'ጠቅላላ ወጪ', howMany:'ብዛት', eachW:'አንዱ', openingHelp:'ሱቁ ዛሬ ያለውን ይሙሉ። የሌለውን ዕቃ ብዛት ባዶ ይተዉት። ማስቀመጥ ክምችቱ ላይ ይጨምራል — አንድ ጊዜ ብቻ ያድርጉ፤ ከዚያ በኋላ ዕቃ የሚገባው በ"ገቢ ዕቃዎች" ነው።',
+    opening2:'የመነሻ ክምችት', adjustW:'የክምችት ቆጠራ', paidItems:'ዕቃዎቹ የተከፈሉበት', deliveries:'ገቢዎች', fullCost:'ሙሉ ወጪ'
   }
 };
 let LANG = localStorage.getItem('fs_lang') || 'en';
@@ -184,6 +198,7 @@ async function loadCatalog() {
 async function loadAccounts() {
   return cached('fs_accounts', async () => { const { data, error } = await sb.from('fs_accounts').select('id,name,kind,sort').eq('active', true).order('sort').order('id'); if (error) throw error; return data; });
 }
+function priceText(i) { const lo = i.min_price == null ? +i.sell_price : +i.min_price; return lo < +i.sell_price ? `${fmt(lo)} – ${fmt(i.sell_price)}` : fmt(i.sell_price); }
 function itemLabel(i) { return i.name + (i.carpenter_name ? ' — ' + i.carpenter_name : ''); }
 
 /* ---------- offline queue for sales ---------- */
@@ -262,7 +277,7 @@ function mountSaleForm(root, opts) {
       return `<button class="item" data-add="${i.id}" ${left <= 0 ? 'disabled' : ''}>
         <div class="iname">${esc(i.name)}</div>
         <div class="imeta">${i.carpenter_name ? '🔨 ' + esc(i.carpenter_name) + ' · ' : ''}${t('stock')}: ${left}</div>
-        <div class="iprice">${fmt(i.sell_price)}</div></button>`;
+        <div class="iprice">${priceText(i)}</div></button>`;
     }).join('') : `<p class="muted">${t('noItems')}</p>`;
   }
   function renderCart() {
@@ -274,7 +289,7 @@ function mountSaleForm(root, opts) {
           <input type="number" inputmode="decimal" data-price="${ix}" value="${c.price}" aria-label="${t('price')}">
           <button class="x" data-rm="${ix}">✕</button>
         </div>
-        <div class="muted">${t('minPrice')}: ${fmt(c.item.min_price)} · <span data-lt="${ix}">${t('total')}: ${fmt(c.qty * num(c.price))}</span></div>
+        <div class="muted">${t('price')}: ${priceText(c.item)} · <span data-lt="${ix}">${t('total')}: ${fmt(c.qty * num(c.price))}</span></div>
       </div>`).join('') : `<p class="muted">${t('cartEmpty')}</p>`;
     renderSummary(); renderItems();
   }
@@ -368,5 +383,13 @@ function mountSaleForm(root, opts) {
   return S;
 }
 
-/* ---------- PWA ---------- */
+/* ---------- PWA + "Install app" button ---------- */
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+let _installEvt = null;
+addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); _installEvt = e;
+  const hdr = document.querySelector('header.top'); if (!hdr || document.getElementById('installBtn')) return;
+  const b = document.createElement('button'); b.id = 'installBtn'; b.textContent = '⬇ ' + t('installApp');
+  b.onclick = async () => { _installEvt.prompt(); await _installEvt.userChoice; b.remove(); _installEvt = null; };
+  hdr.insertBefore(b, hdr.children[1]);
+});
